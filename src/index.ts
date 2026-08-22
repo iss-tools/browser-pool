@@ -1,4 +1,3 @@
-export function add(x: number, y: number) {
-  console.log('----', x, y);
-  return x + y;
-}
+export { BrowserPool } from './pool/BrowserPool';
+export type { BrowserPoolOptions } from './pool/BrowserPool';
+export { Worker } from './pool/Worker';
