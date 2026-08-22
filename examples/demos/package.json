@@ -1,0 +1,17 @@
+{
+  "name": "browser-pool-demos",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "demo:1": "tsx 01-screenshot-batch.ts",
+    "demo:2": "tsx 02-extract-data.ts",
+    "demo:3": "tsx 03-infinite-scroll.ts"
+  },
+  "dependencies": {
+    "@iss-ai/browser-pool": "file:../../"
+  },
+  "devDependencies": {
+    "tsx": "^4.7.0",
+    "typescript": "^5.0.0"
+  }
+}
