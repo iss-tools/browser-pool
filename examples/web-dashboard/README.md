@@ -7,13 +7,19 @@
 - **后端**: Node.js + Express
 - **前端**: HTML5 + Vanilla JS + CSS3 (Glassmorphism 拟物化设计)
 
-**依赖安装**：
+**依赖安装与内核下载**：
+由于该 Dashboard 后端会直接拉起浏览器进程，因此除了包依赖外，还需要预先下载底层浏览器内核：
 
 ```bash
+# 1. 安装基础包依赖
 pnpm install
-```
 
-_(如果你的系统中之前没有下载 Playwright 或 Camoufox 内核，由于我们在 `package.json` 中配置了相关的依赖，依赖安装时会自动触发下载兼容版本的内核。)_
+# 2. 下载默认的 Playwright 内核 (Chromium / Firefox / WebKit)
+npx playwright install
+
+# 3. 下载 Camoufox 防指纹专用内核 (如果你要在界面里选 Camoufox)
+npx camoufox fetch
+```
 
 ## 🛠️ 本地开发运行
 

@@ -12,9 +12,16 @@
 1. **Node.js**: v18 或以上。
 2. **Redis**: 需要一个运行中的 Redis 服务（用于分布式队列）。
    - 如果你没有 Redis，可以使用 Docker 快速启动一个：`docker run -p 6379:6379 -d redis`
-3. **安装依赖**:
+3. **安装依赖与下载内核**:
+   由于 Server 负责实际拉起浏览器进程，请确保安装依赖后下载相应的浏览器二进制内核：
    ```bash
    pnpm install
+
+   # 下载默认 Playwright 内核
+   npx playwright install
+
+   # 下载 Camoufox 防指纹专用内核
+   npx camoufox fetch
    ```
 4. **环境变量配置**:
    复制 `.env.example` 到 `.env`，并填写对应的端口和 Redis 密码：
