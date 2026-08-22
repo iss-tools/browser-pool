@@ -60,6 +60,7 @@ export class BrowserPool extends EventEmitter {
   private isDestroyed = false;
 
   private lastTaskStartTime = 0;
+  private delayTimer: NodeJS.Timeout | null = null;
   private healthCheckTimer: NodeJS.Timeout | null = null;
 
   constructor(options: BrowserPoolOptions = {}) {
@@ -298,7 +299,12 @@ export class BrowserPool extends EventEmitter {
         ) {
           this.markWorkerIdle(worker); // return worker to idle
           const delay = this.options.delayBetweenTasksMs - (now - this.lastTaskStartTime);
-          setTimeout(() => this.processQueue(), delay);
+          if (!this.delayTimer) {
+            this.delayTimer = setTimeout(() => {
+              this.delayTimer = null;
+              this.processQueue();
+            }, delay);
+          }
           break; // wait for delay
         }
 

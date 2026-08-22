@@ -96,6 +96,13 @@ export class Worker {
             const response = await route.fetch();
             const body = await response.body();
             const contentType = response.headers()['content-type'] || '';
+
+            // 防止内存泄露，简单的 LRU 驱逐策略 (限制最多 500 个文件缓存)
+            if (Worker.memoryCache.size >= 500) {
+              const firstKey = Worker.memoryCache.keys().next().value;
+              Worker.memoryCache.delete(firstKey!);
+            }
+
             Worker.memoryCache.set(url, { body, contentType });
             await route
               .fulfill({
