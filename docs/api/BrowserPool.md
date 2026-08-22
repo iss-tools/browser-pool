@@ -218,3 +218,69 @@ const pool = new BrowserPool({
   },
 });
 ```
+
+### 示例 6: 动态代理池轮换 (Dynamic Proxy Pooling)
+
+如果需要防止 IP 被封禁，你可以不使用全局静态代理，而是提供一个 `getProxyUrl` 方法。非持久化模式下，每次创建新的 Worker Context 时都会调用此方法动态获取新 IP。
+
+```typescript
+const pool = new BrowserPool({
+  maxWorkers: 5,
+  // 动态返回新的代理地址，让并发的每个 Worker 或每次重置都有独立 IP
+  getProxyUrl: async () => {
+    return await fetchMyProxyIpFromProvider();
+  },
+});
+```
+
+_注意：该功能在配置了 `userDataDir`（持久化模式）时由于环境共享，仅会回退使用 `launchOptions.proxy`。_
+
+### 示例 7: 任务自动重试与优先级队列 (Task Retry & Priority)
+
+在执行不稳定网络环境的爬取任务时，可以使用重试和优先级控制。
+
+```typescript
+// 提交一个高优先级、最多重试3次的任务
+pool
+  .execute(
+    async worker => {
+      await worker.page!.goto('https://example.com/unstable-page');
+      // ... 其他操作
+    },
+    {
+      retries: 3, // 失败最多自动重试3次
+      retryDelayMs: 2000, // 每次重试前间隔2秒
+      priority: 10, // 优先级（数字越大越优先出队执行）
+    }
+  )
+  .then(res => {
+    console.log('执行成功', res);
+  })
+  .catch(err => {
+    console.error('重试3次依然失败', err);
+  });
+```
+
+### 示例 8: 按需拉起与弹性缩容 (Lazy Init & Auto Scaling)
+
+通过配置弹性参数，可以避免启动时占用大量空闲内存。
+
+```typescript
+const pool = new BrowserPool({
+  minWorkers: 1, // 初始化时只拉起 1 个 Worker 待命
+  maxWorkers: 10, // 任务高峰期，最多自动扩容到 10 个并发 Worker
+  idleTimeoutMs: 60000, // 当 Worker 闲置超过 60 秒且当前 Worker 数大于 minWorkers 时，自动销毁释放资源
+});
+```
+
+### 示例 9: 自动资源拦截加速 (Asset Blocking)
+
+如果你只关心页面数据而不需要渲染图片或样式，可以通过内置的 `blockAssets` 极大提升页面加载速度和节省带宽。
+
+```typescript
+const pool = new BrowserPool({
+  maxWorkers: 3,
+  // 框架层自动注入 page.route，拦截并中止这几类请求
+  blockAssets: ['image', 'stylesheet', 'media', 'font'],
+});
+```

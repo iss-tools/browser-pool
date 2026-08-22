@@ -16,14 +16,19 @@ export class Worker {
     }
   }
 
-  async init(storageState?: any) {
+  async init(storageState?: any, proxyUrl?: string, blockAssets?: string[]) {
     if (this.browser) {
       if (this.context) {
         await this.destroyContext();
       }
       try {
-        this.context = await this.browser.newContext({ storageState });
+        const contextOptions: any = { storageState };
+        if (proxyUrl) {
+          contextOptions.proxy = { server: proxyUrl };
+        }
+        this.context = await this.browser.newContext(contextOptions);
         this.page = await this.context.newPage();
+        await this.setupBlockAssets(blockAssets);
         this.setupListeners();
       } catch (e) {
         this.healthy = false;
@@ -35,6 +40,7 @@ export class Worker {
           await this.page.close().catch(() => {});
         }
         this.page = await this.persistentContext.newPage();
+        await this.setupBlockAssets(blockAssets);
         this.setupListeners();
       } catch (e) {
         this.healthy = false;
@@ -54,13 +60,25 @@ export class Worker {
     this.healthy = true;
   }
 
+  private async setupBlockAssets(blockAssets?: string[]) {
+    if (!this.page || !blockAssets || blockAssets.length === 0) return;
+    await this.page.route('**/*', route => {
+      const type = route.request().resourceType();
+      if (blockAssets.includes(type)) {
+        route.abort().catch(() => {});
+      } else {
+        route.continue().catch(() => {});
+      }
+    });
+  }
+
   /**
    * Resets the worker context to ensure isolation for the next task.
    * If not persistent, we close the current context and create a new one to clear cookies/cache.
    * If persistent, we just create a new page.
    */
-  async reset(storageState?: any) {
-    await this.init(storageState);
+  async reset(storageState?: any, proxyUrl?: string, blockAssets?: string[]) {
+    await this.init(storageState, proxyUrl, blockAssets);
   }
 
   isHealthy(): boolean {
