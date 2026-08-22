@@ -512,6 +512,15 @@ export class BrowserPool extends EventEmitter {
     }
   }
 
+  async stats() {
+    return {
+      totalWorkers: this.workers.length,
+      idleWorkers: this.idleWorkers.length,
+      busyWorkers: this.workers.length - this.idleWorkers.length,
+      localQueueLength: await this.queue.length(),
+    };
+  }
+
   async destroy(options?: { gracefulTimeoutMs?: number }) {
     if (this.isDestroyed || this.isShuttingDown) return;
     this.isShuttingDown = true;

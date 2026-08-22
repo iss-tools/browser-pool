@@ -133,6 +133,10 @@ export interface BrowserPoolOptions {
 
 - **参数**: `options.gracefulTimeoutMs` (可选) 如果提供该参数，框架将拒绝新任务，并等待最多指定时间让正在运行的 Worker 结束它们的当前任务，实现优雅停机。
 
+#### `async stats(): Promise<{ totalWorkers: number; idleWorkers: number; busyWorkers: number; localQueueLength: number; }>`
+
+返回当前浏览器池的实时运行监控数据，非常适合用于对接 Grafana 或 Prometheus 等监控大盘。
+
 ---
 
 ## 使用示例
