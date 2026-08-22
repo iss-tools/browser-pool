@@ -24,33 +24,49 @@
 
 ```typescript
 export interface BrowserPoolOptions {
-  /** 并发工作节点 (页面) 数量，默认为 2 */
+  /** 最大并发工作节点 (页面) 数量，默认为 2 */
   maxWorkers?: number;
-
-  /** 浏览器引擎类型: 'chromium', 'firefox', 'webkit' 或是 'camoufox'，默认为 'chromium' */
+  /** 最小保持待命的闲置节点数量，默认为 0 */
+  minWorkers?: number;
+  /** 浏览器引擎类型: 'chromium', 'firefox', 'webkit' 或 'camoufox'，默认为 'chromium' */
   browserType?: 'chromium' | 'firefox' | 'webkit' | 'camoufox';
-
-  /** 传递给底层引擎的启动参数 (等价于 Playwright 的 LaunchOptions) */
+  /**
+   * 传递给底层引擎的启动参数 (等价于 Playwright 的 LaunchOptions)。常用参数包括：
+   * - `headless`: boolean (是否为无头模式，默认 true)
+   * - `args`: string[] (传递给浏览器进程的附加命令行参数，例如扩展插件配置)
+   * - `proxy`: { server, username, password } (全局代理配置)
+   * - `executablePath`: string (自定义浏览器可执行文件的绝对路径)
+   * - `timeout`: number (等待浏览器启动的最大超时时间)
+   */
   launchOptions?: LaunchOptions;
-
   /** 单个任务执行的最大超时时间（毫秒），超时将强制中断任务并重建 Worker，默认 30000ms */
   taskTimeoutMs?: number;
-
-  /** 等待空闲 Worker 的最大排队超时时间（毫秒），默认 60000ms */
+  /** 等待获取空闲 Worker 的最大排队超时时间（毫秒），默认 60000ms */
   acquireTimeoutMs?: number;
-
-  /**
-   * 可选：持久化用户数据目录。
-   * 指定后，浏览器会像真实浏览器一样记住你的所有 Cookie、本地存储和偏好设置。
-   * 注意：开启此模式后，多 Worker 之间将共享 Cookie 状态，不再保持强隔离。
-   */
+  /** Worker 空闲超过此时间（毫秒）且数量大于 minWorkers 时将被自动销毁，默认 60000ms */
+  idleTimeoutMs?: number;
+  /** 可选：持久化用户数据目录。开启后浏览器将记住所有的 Cookies/缓存，多 Worker 之间将共享状态，不再保持强隔离。 */
   userDataDir?: string;
-
-  /**
-   * 可选：状态注入文件路径或 JSON 对象。
-   * 在使用无痕强隔离模式时，可指定提前保存好的 Cookie 状态文件，使任务以登录状态执行。
-   */
+  /** 可选：状态注入文件路径或 JSON 对象。在无痕隔离模式下，用于注入预先保存的登录态 Cookie。 */
   storageState?: string | { cookies: any[]; origins: any[] };
+  /** 动态上下文配置解析器。用于在创建每个 Worker 时，动态提供代理、User-Agent、分辨率等，实现指纹隔离。 */
+  getContextOptions?: () => BrowserContextOptions | Promise<BrowserContextOptions>;
+  /** 自动拦截并丢弃指定的资源类型，例如 ['image', 'media'] 以提升加载速度并节省带宽。 */
+  blockAssets?: ('image' | 'stylesheet' | 'media' | 'font' | 'script' | 'document')[];
+  /** 是否为 Chromium 引擎启用 Stealth 反反爬插件伪装（默认: false）。 */
+  stealth?: boolean;
+  /** 是否开启静态资源（JS/CSS/Image）的内存级 LRU 缓存加速（默认: false）。 */
+  cacheAssets?: boolean;
+  /** 全局任务执行间隔（毫秒），用于严格限流，防止瞬时高并发被封 IP（默认: 0）。 */
+  delayBetweenTasksMs?: number;
+  /** 对空闲 Worker 进行僵尸进程心跳检测的时间间隔（毫秒），默认 30000ms。 */
+  healthCheckIntervalMs?: number;
+  /** 自定义任务队列提供者，默认使用内部单机 `MemoryQueueProvider`。 */
+  queueProvider?: IQueueProvider<any>;
+  /** 智能预热缓冲池大小。当空闲 Worker 低于该值时会自动在后台预启动浏览器，实现 0ms 等待（默认: 0）。 */
+  preWarmBuffer?: number;
+  /** 分布式队列提供者（如 Redis）。开启后系统将转入 Pub/Sub 分布式模式，接受跨机器的任务调度。 */
+  distributedQueueProvider?: IDistributedQueueProvider;
 }
 ```
 
@@ -64,13 +80,30 @@ export interface BrowserPoolOptions {
 
 初始化连接池。拉起浏览器引擎，并创建指定数量（`maxWorkers`）的空闲 Worker。一般无需手动调用，在第一次执行 `execute` 时会自动触发。
 
-#### `async execute<T>(task: (worker: Worker) => Promise<T>): Promise<T>`
+#### `async execute<T>(task: (worker: Worker) => Promise<T>, options?: ExecuteOptions): Promise<T>`
 
 将任务派发给任务池，排队等待空闲的 Worker 并执行。
 
-- **参数**: `task` 为回调函数，接收一个当前分配给该任务的健康 `Worker` 对象。
+- **参数**:
+  - `task` 为回调函数，接收一个当前分配给该任务的健康 `Worker` 对象。
+  - `options` (可选) 为重试和优先级配置，例如 `{ retries: 3, retryDelayMs: 2000, priority: 10 }`。
 - **返回值**: 返回该任务回调中最终执行完成并返回的结果。
 - **超时机制**: 受 `acquireTimeoutMs` (排队超时) 和 `taskTimeoutMs` (执行超时) 双重控制。
+
+#### `registerAction<P, R>(action: string, handler: ActionHandler<P, R>)`
+
+预先注册一个命名动作（Action）的爬取逻辑。专为微服务或分布式架构设计。
+
+- **参数**:
+  - `action`: 任务名称（字符串）。
+  - `handler`: 具体的爬虫处理回调 `(worker, payload) => Promise<R>`。
+
+#### `async dispatch<P, R>(action: string, payload: P, options?: ExecuteOptions): Promise<R | string>`
+
+派发一个已被 `registerAction` 注册的任务。
+
+- **如果未配置 `distributedQueueProvider`**：该任务将直接放入本地内存队列，其行为与 `execute` 完全一致，并最终返回 Promise 的执行结果。
+- **如果配置了 `distributedQueueProvider`**：任务参数将被序列化并压入外部 MQ。该调用将立即返回一个由于推送而产生的标志字符（如 Job ID），具体的执行由后台的所有跨机消费者节点接管。
 
 #### `async destroy(): Promise<void>`
 
