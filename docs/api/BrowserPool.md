@@ -79,6 +79,8 @@ export interface BrowserPoolOptions {
    * 如果设为 true，引擎将使用双队列和 ACK 机制确保哪怕断电宕机也不丢任务。
    */
   redisReliableMode?: boolean;
+  /** 定时回收孤儿任务的配置 (仅在 redisReliableMode 为 true 时有效) */
+  redisReclaimOptions?: RedisReclaimOptions;
   /**
    * 是否在每次任务前彻底销毁并重建独立的 BrowserContext (默认: true)。
    * 如果设为 false，则进入极速软隔离模式：复用上下文，仅清理 Cookies 和新建标签页。
@@ -502,14 +504,20 @@ const pool = new BrowserPool({
 
 _注：开启该选项后，引擎会在底层自动替你接管 `process.on('SIGTERM')` 和 `SIGINT` 事件，超时或完成后自动安全退出。_
 
-### 示例 19: 分布式可靠队列 (At-Least-Once Delivery)
+### 示例 19: 分布式可靠队列与孤儿任务回收 (At-Least-Once Delivery & Reclaim)
 
 在默认情况下，Redis 队列为了追求极致的高并发吞吐，采用的是 `BRPOP` (弹出即删除) 的火炮发射模式。如果遇到机器突然断电宕机，正在处理的任务可能会永久丢失。
 如果你的业务是对数据一致性要求极高的核心数据爬取，可以开启可靠模式。开启后，底层将自动启用 `BRPOPLPUSH` 机制，将弹出的任务安全地备份在 `processing` 队列中，只有当代码完美执行结束，框架才会发送 `ACK` 信号予以彻底销毁。
+如果机器彻底宕机导致任务无法发送 ACK（成为孤儿任务），配置了 `redisReclaimOptions` 的健康集群节点将会自动通过**原子 Lua 脚本**安全地将其收回并重新分发。
 
 ```typescript
 const pool = new BrowserPool({
   redisUrl: 'redis://127.0.0.1:6379',
   redisReliableMode: true, // 开启双队列绝对可靠投递
+  redisReclaimOptions: {
+    timeoutMs: 5 * 60 * 1000, // 5分钟未发 ACK 判定为孤儿（甚至可以设为 N 天）
+    checkIntervalMs: 60 * 1000, // 自动巡查间隔：每 1 分钟扫视一次
+    strategy: 'requeue', // 支持 requeue (重新放回队列) 或 discard (直接扔掉)
+  },
 });
 ```

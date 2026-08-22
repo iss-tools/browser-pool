@@ -10,7 +10,7 @@ import {
   IDistributedQueueProvider,
   ActionHandler,
 } from './Queue';
-import { RedisQueueProvider } from './RedisQueueProvider';
+import { RedisQueueProvider, RedisReclaimOptions } from './RedisQueueProvider';
 
 export interface BrowserPoolOptions {
   /** Number of concurrent workers (pages) */
@@ -62,6 +62,8 @@ export interface BrowserPoolOptions {
    * 如果设为 true，引擎将使用双队列和 ACK 机制确保哪怕断电宕机也不丢任务。
    */
   redisReliableMode?: boolean;
+  /** 定时回收孤儿任务的配置 (仅在 redisReliableMode 为 true 时有效) */
+  redisReclaimOptions?: RedisReclaimOptions;
   /**
    * 是否在每次任务前彻底销毁并重建独立的 BrowserContext (默认: true)。
    * 如果设为 false，则进入极速软隔离模式：复用上下文，仅清理 Cookies 和新建标签页。
@@ -125,6 +127,7 @@ export class BrowserPool extends EventEmitter {
       redisUrl: options.redisUrl as any,
       redisOptions: options.redisOptions as any,
       redisReliableMode: options.redisReliableMode ?? false,
+      redisReclaimOptions: options.redisReclaimOptions as any,
       strictIsolation: options.strictIsolation ?? true,
       autoGracefulShutdown: options.autoGracefulShutdown ?? false,
     };
@@ -137,6 +140,7 @@ export class BrowserPool extends EventEmitter {
         redisUrl: this.options.redisUrl,
         redisOptions: this.options.redisOptions,
         reliableMode: options.redisReliableMode,
+        reclaimOptions: options.redisReclaimOptions,
       });
     }
 
