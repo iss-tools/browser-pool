@@ -1,4 +1,4 @@
-import { Browser, BrowserContext, Page } from 'playwright';
+import { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 
 export class Worker {
   public browser?: Browser;
@@ -16,17 +16,14 @@ export class Worker {
     }
   }
 
-  async init(storageState?: any, proxyUrl?: string, blockAssets?: string[]) {
+  async init(storageState?: any, contextOptions?: BrowserContextOptions, blockAssets?: string[]) {
     if (this.browser) {
       if (this.context) {
         await this.destroyContext();
       }
       try {
-        const contextOptions: any = { storageState };
-        if (proxyUrl) {
-          contextOptions.proxy = { server: proxyUrl };
-        }
-        this.context = await this.browser.newContext(contextOptions);
+        const mergedOptions: BrowserContextOptions = { ...contextOptions, storageState };
+        this.context = await this.browser.newContext(mergedOptions);
         this.page = await this.context.newPage();
         await this.setupBlockAssets(blockAssets);
         this.setupListeners();
@@ -77,8 +74,8 @@ export class Worker {
    * If not persistent, we close the current context and create a new one to clear cookies/cache.
    * If persistent, we just create a new page.
    */
-  async reset(storageState?: any, proxyUrl?: string, blockAssets?: string[]) {
-    await this.init(storageState, proxyUrl, blockAssets);
+  async reset(storageState?: any, contextOptions?: BrowserContextOptions, blockAssets?: string[]) {
+    await this.init(storageState, contextOptions, blockAssets);
   }
 
   isHealthy(): boolean {

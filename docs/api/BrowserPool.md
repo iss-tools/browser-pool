@@ -219,21 +219,27 @@ const pool = new BrowserPool({
 });
 ```
 
-### 示例 6: 动态代理池轮换 (Dynamic Proxy Pooling)
+### 示例 6: 深层特征与 IP 指纹隔离 (Context Isolation)
 
-如果需要防止 IP 被封禁，你可以不使用全局静态代理，而是提供一个 `getProxyUrl` 方法。非持久化模式下，每次创建新的 Worker Context 时都会调用此方法动态获取新 IP。
+如果需要防止 IP 和设备特征被封禁，你可以提供 `getContextOptions` 方法。非持久化模式下，每次创建新的并发 Worker 时，都会调用此方法动态注入一套全新的环境指纹（包括代理 IP、User-Agent、分辨率、语言等）。
 
 ```typescript
 const pool = new BrowserPool({
   maxWorkers: 5,
-  // 动态返回新的代理地址，让并发的每个 Worker 或每次重置都有独立 IP
-  getProxyUrl: async () => {
-    return await fetchMyProxyIpFromProvider();
+  // 动态返回一套全新的浏览器指纹，让并发的每个 Worker 都是完全独立的真实设备
+  getContextOptions: async () => {
+    return {
+      proxy: { server: await fetchMyProxyIpFromProvider() },
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36...', // 随机 UA
+      viewport: { width: 1920, height: 1080 }, // 随机分辨率
+      locale: 'zh-CN',
+      timezoneId: 'Asia/Shanghai',
+    };
   },
 });
 ```
 
-_注意：该功能在配置了 `userDataDir`（持久化模式）时由于环境共享，仅会回退使用 `launchOptions.proxy`。_
+_注意：该功能在配置了 `userDataDir`（持久化模式）时由于强制环境共享，将不起作用。_
 
 ### 示例 7: 任务自动重试与优先级队列 (Task Retry & Priority)
 

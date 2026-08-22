@@ -1,4 +1,4 @@
-import { Browser, BrowserContext, LaunchOptions } from 'playwright';
+import { Browser, BrowserContext, LaunchOptions, BrowserContextOptions } from 'playwright';
 import { Worker } from './Worker';
 
 export interface BrowserPoolOptions {
@@ -20,8 +20,8 @@ export interface BrowserPoolOptions {
   userDataDir?: string;
   /** Optional: State to inject (cookies/localStorage) for isolated contexts */
   storageState?: string | { cookies: any[]; origins: any[] };
-  /** Dynamic proxy resolver function */
-  getProxyUrl?: () => string | Promise<string>;
+  /** Dynamic context options resolver */
+  getContextOptions?: () => BrowserContextOptions | Promise<BrowserContextOptions>;
   /** Resource types to block automatically */
   blockAssets?: ('image' | 'stylesheet' | 'media' | 'font' | 'script' | 'document')[];
 }
@@ -66,7 +66,7 @@ export class BrowserPool {
       idleTimeoutMs: options.idleTimeoutMs || 60000,
       userDataDir: options.userDataDir as any,
       storageState: options.storageState as any,
-      getProxyUrl: options.getProxyUrl as any,
+      getContextOptions: options.getContextOptions as any,
       blockAssets: options.blockAssets as any,
     };
 
@@ -124,12 +124,12 @@ export class BrowserPool {
       ? new Worker(this.browserContext, true)
       : new Worker(this.browser!);
 
-    let proxyUrl: string | undefined;
-    if (this.options.getProxyUrl && !this.options.userDataDir) {
-      proxyUrl = await this.options.getProxyUrl();
+    let contextOptions: BrowserContextOptions | undefined;
+    if (this.options.getContextOptions && !this.options.userDataDir) {
+      contextOptions = await this.options.getContextOptions();
     }
 
-    await worker.init(this.options.storageState, proxyUrl, this.options.blockAssets);
+    await worker.init(this.options.storageState, contextOptions, this.options.blockAssets);
     this.workers.push(worker);
     this.markWorkerIdle(worker);
   }
@@ -255,11 +255,11 @@ export class BrowserPool {
       // Task execution with timeout
       const executePromise = async () => {
         // Reset worker context before task to ensure isolation
-        let proxyUrl: string | undefined;
-        if (this.options.getProxyUrl && !this.options.userDataDir) {
-          proxyUrl = await this.options.getProxyUrl();
+        let contextOptions: BrowserContextOptions | undefined;
+        if (this.options.getContextOptions && !this.options.userDataDir) {
+          contextOptions = await this.options.getContextOptions();
         }
-        await worker.reset(this.options.storageState, proxyUrl, this.options.blockAssets);
+        await worker.reset(this.options.storageState, contextOptions, this.options.blockAssets);
         return queueItem.task(worker);
       };
 
