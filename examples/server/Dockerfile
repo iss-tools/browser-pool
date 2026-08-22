@@ -10,14 +10,15 @@ COPY package*.json ./
 # (注: 如果你在此刻的源码 example 目录下直接 docker build，可能会因为本地 file:../../ 链接失败。你需要将其改回 "@iss-ai/browser-pool": "^0.0.3" 后再 build)
 RUN npm install
 
+# 核心缓存优化：将拉取二进制内核前置！
+# 只要 package.json 不变，这个漫长的下载过程就会被 Docker 永久缓存。修改业务源码绝不会触发重新下载！
+RUN npx camoufox-js fetch
+
 # 拷贝源码
 COPY . .
 
 # 编译 TypeScript
 RUN npm run build
-
-# 核心：强制在 Docker 内拉取防指纹浏览器 camoufox 的独立二进制内核
-RUN npx camoufox-js fetch
 
 # 暴露可能开启的 WebSocket CDP 端口
 EXPOSE 3000
