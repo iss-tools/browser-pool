@@ -58,6 +58,11 @@ export interface BrowserPoolOptions {
   /** Built-in Redis queue provider extra options (maps to ioredis RedisOptions). */
   redisOptions?: RedisOptions;
   /**
+   * 是否开启 Redis 队列的可靠模式 (At-Least-Once Delivery)。
+   * 如果设为 true，引擎将使用双队列和 ACK 机制确保哪怕断电宕机也不丢任务。
+   */
+  redisReliableMode?: boolean;
+  /**
    * 是否在每次任务前彻底销毁并重建独立的 BrowserContext (默认: true)。
    * 如果设为 false，则进入极速软隔离模式：复用上下文，仅清理 Cookies 和新建标签页。
    */
@@ -119,17 +124,19 @@ export class BrowserPool extends EventEmitter {
       distributedQueueProvider: options.distributedQueueProvider as any,
       redisUrl: options.redisUrl as any,
       redisOptions: options.redisOptions as any,
+      redisReliableMode: options.redisReliableMode ?? false,
       strictIsolation: options.strictIsolation ?? true,
       autoGracefulShutdown: options.autoGracefulShutdown ?? false,
     };
 
     if (
-      (this.options.redisUrl || this.options.redisOptions) &&
-      !this.options.distributedQueueProvider
+      !this.options.distributedQueueProvider &&
+      (this.options.redisUrl || this.options.redisOptions)
     ) {
       this.options.distributedQueueProvider = new RedisQueueProvider({
         redisUrl: this.options.redisUrl,
         redisOptions: this.options.redisOptions,
+        reliableMode: options.redisReliableMode,
       });
     }
 
