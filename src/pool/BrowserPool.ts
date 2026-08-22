@@ -62,6 +62,11 @@ export interface BrowserPoolOptions {
    * 如果设为 false，则进入极速软隔离模式：复用上下文，仅清理 Cookies 和新建标签页。
    */
   strictIsolation?: boolean;
+  /**
+   * 自动注册进程退出信号 (SIGINT/SIGTERM) 并执行优雅停机。
+   * 可以传入 true (默认等待 10000ms)，也可以传入具体的超时毫秒数。
+   */
+  autoGracefulShutdown?: boolean | number;
 }
 
 export interface ExecuteOptions {
@@ -115,6 +120,7 @@ export class BrowserPool extends EventEmitter {
       redisUrl: options.redisUrl as any,
       redisOptions: options.redisOptions as any,
       strictIsolation: options.strictIsolation ?? true,
+      autoGracefulShutdown: options.autoGracefulShutdown ?? false,
     };
 
     if (
@@ -133,6 +139,22 @@ export class BrowserPool extends EventEmitter {
       console.warn(
         '[BrowserPool] Warning: userDataDir is set with maxWorkers > 1. All concurrent tasks will share the same context/login state.'
       );
+    }
+
+    if (this.options.autoGracefulShutdown) {
+      const timeoutMs =
+        typeof this.options.autoGracefulShutdown === 'number'
+          ? this.options.autoGracefulShutdown
+          : 10000;
+      const shutdownHandler = async () => {
+        console.log(
+          `\n[BrowserPool] Received exit signal. Gracefully shutting down (Timeout: ${timeoutMs}ms)...`
+        );
+        await this.destroy({ gracefulTimeoutMs: timeoutMs });
+        process.exit(0);
+      };
+      process.once('SIGINT', shutdownHandler);
+      process.once('SIGTERM', shutdownHandler);
     }
 
     this.startHealthCheck();

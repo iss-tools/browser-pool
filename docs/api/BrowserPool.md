@@ -79,6 +79,11 @@ export interface BrowserPoolOptions {
    * 如果设为 false，则进入极速软隔离模式：复用上下文，仅清理 Cookies 和新建标签页。
    */
   strictIsolation?: boolean;
+  /**
+   * 自动注册进程退出信号 (SIGINT/SIGTERM) 并执行优雅停机。
+   * 可以传入 true (默认等待 10000ms)，也可以传入具体的超时毫秒数。
+   */
+  autoGracefulShutdown?: boolean | number;
 }
 ```
 
@@ -474,14 +479,16 @@ const pool = new BrowserPool({
 
 ### 示例 18: 优雅停机 (Graceful Shutdown)
 
-在微服务或云原生环境下，当进程收到 `SIGTERM` 退出信号时，为了防止正在执行爬取任务的 Worker 被暴力斩断导致数据丢失，可以使用带超时配置的优雅停机。
+在微服务或云原生环境下，当进程收到 `SIGTERM` 退出信号时，为了防止正在执行爬取任务的 Worker 被暴力斩断导致数据丢失，你可以开启自动优雅停机机制。
 
 ```typescript
-process.on('SIGTERM', async () => {
-  console.log('收到停机信号，开始优雅关闭 BrowserPool...');
-  // 拒绝新任务，并给予正在运行的爬虫最多 10 秒钟时间完成它们的收尾工作
-  await pool.destroy({ gracefulTimeoutMs: 10000 });
-  console.log('引擎已安全关闭，退出进程。');
-  process.exit(0);
+const pool = new BrowserPool({
+  maxWorkers: 5,
+  // 仅需一行代码开启。当按下 Ctrl+C 或收到 k8s SIGTERM 信号时，
+  // 引擎会自动拦截并给予运行中的爬虫最多 10000ms 的收尾时间。
+  autoGracefulShutdown: true,
+  // 或者传入具体的毫秒数: autoGracefulShutdown: 15000
 });
 ```
+
+_注：开启该选项后，引擎会在底层自动替你接管 `process.on('SIGTERM')` 和 `SIGINT` 事件，超时或完成后自动安全退出。_
