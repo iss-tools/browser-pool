@@ -51,11 +51,11 @@ export interface BrowserPoolOptions {
   /** Distributed queue provider for Pub/Sub architecture */
   distributedQueueProvider?: IDistributedQueueProvider;
   /**
-   * 内置 Redis 队列提供者的连接 URL。配置后自动开启分布式 MQ 模式。
-   * 支持带有密码的 URL，例如：'redis://:mypassword@127.0.0.1:6379'
+   * Built-in Redis queue provider connection URL. When configured, enables distributed MQ mode automatically.
+   * Supports URLs with passwords, for example: 'redis://:mypassword@127.0.0.1:6379'
    */
   redisUrl?: string;
-  /** 内置 Redis 队列提供者的额外配置项（对应 ioredis 的 RedisOptions）。 */
+  /** Built-in Redis queue provider extra options (maps to ioredis RedisOptions). */
   redisOptions?: RedisOptions;
 }
 

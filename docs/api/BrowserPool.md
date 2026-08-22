@@ -385,6 +385,15 @@ const pool = new BrowserPool({
 
 _如果你使用的是除 Redis 外的其他非标 MQ (如 RabbitMQ, Kafka)，依然可以通过传入实现了 `IDistributedQueueProvider` 的 `distributedQueueProvider` 参数进行自定义外挂。_
 
+**⚠️ 特别说明：任务路由机制**
+
+当你配置了 Redis 参数开启分布式模式后，任务的流向取决于你调用的 API：
+
+- **走 Redis 全局分发 (`dispatch`)**：只要你调用了 `pool.dispatch(action, payload)`，任务就会自动序列化并推入 Redis，由整个集群池共同竞争消费。
+- **只走本地执行 (`execute`)**：如果你调用了 `pool.execute(async worker => { ... })`，因为传递的是原生 JS 函数（无法跨机器序列化），这些任务**绝对不会**进入 Redis，而是像以前一样只在你当前的 Node.js 进程本地内存中排队执行。
+
+这种设计让你可以**混用分布式架构与本地快捷脚本**，两者互不干扰！
+
 ### 示例 12: 无头环境终极隐身伪装 (Stealth Plugin)
 
 原生的 Chromium 容易被 Cloudflare 等盾牌识别。如果开启 `stealth`，框架会在底层自动集成 `playwright-extra` 和 `puppeteer-extra-plugin-stealth` 进行指纹擦除（需确保项目安装了这两个依赖）。
