@@ -60,7 +60,11 @@ export class ClashSubscriptionProxyProvider implements IProxyProvider {
       // 智能识别：如果内容中没有典型的 yaml 关键字 proxies:，尝试对其进行 Base64 解码
       if (!content.includes('proxies:')) {
         try {
-          content = Buffer.from(content.trim(), 'base64').toString('utf-8');
+          const decoded = Buffer.from(content.trim(), 'base64').toString('utf-8');
+          // 只有解码后看起来像正常的订阅文件，才真正使用解码后的内容
+          if (decoded.includes('proxies:')) {
+            content = decoded;
+          }
         } catch (e) {
           // 解码失败则忽略，继续往下尝试原生解析
           console.log(e);
@@ -68,7 +72,7 @@ export class ClashSubscriptionProxyProvider implements IProxyProvider {
       }
 
       const parsed: any = yaml.load(content);
-      const proxies = parsed.proxies || [];
+      const proxies = parsed?.proxies || [];
       const extractedNodes: ProxyConfig[] = [];
 
       for (const p of proxies) {

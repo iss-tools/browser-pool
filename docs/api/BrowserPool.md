@@ -569,3 +569,50 @@ const pool = new BrowserPool({
   },
 });
 ```
+
+### 示例 20: 本地内存静态代理轮询池 (MemoryProxyRotator)
+
+如果你购买了一批静态独享代理，可以将其放入内存轮询池。它自带健康测速、连续错误统计以及死代自动熔断剔除机制。
+
+```typescript
+import { BrowserPool, MemoryProxyRotator } from '@iss-ai/browser-pool';
+
+// 初始化轮询池，若某个节点连续报错 3 次，将永久将其标记为“阵亡”，不再分配
+const rotator = new MemoryProxyRotator(
+  [{ server: 'http://ip1:8080' }, { server: 'http://ip2:8080' }],
+  3
+);
+
+const pool = new BrowserPool({
+  getContextOptions: async () => {
+    // 每次扩容新建环境时，向池子索要下一个活着的 IP
+    const proxy = await rotator.getProxy();
+    return { proxy };
+  },
+});
+```
+
+### 示例 21: Clash 订阅免客户端直连解析池 (ClashSubscriptionProxyProvider)
+
+如果你有一份 Clash（或者 Clash Verge）的机场订阅链接（`.yaml` 格式），你**完全不需要运行 Clash 客户端**，就可以直接提取里面的原生 HTTP/SOCKS5 节点直接使用！
+该组件底层自动桥接了 `MemoryProxyRotator`，并在遇到 `vmess` 等无法直连的加密协议时会自动忽略过滤。
+
+```typescript
+import { BrowserPool, ClashSubscriptionProxyProvider } from '@iss-ai/browser-pool';
+
+const subProvider = new ClashSubscriptionProxyProvider({
+  // 可以是本地 yaml 文件，也可以是 HTTP 远程订阅链接
+  urlOrPath: 'https://example.com/api/v1/client/subscribe?token=YOUR_TOKEN',
+  // 后台每隔 1 小时自动定时拉取最新的订阅，热更新节点列表
+  refreshIntervalMs: 3600000,
+  // 某个节点连续报错 3 次自动熔断
+  maxFailures: 3,
+});
+
+const pool = new BrowserPool({
+  getContextOptions: async () => {
+    const proxy = await subProvider.getProxy();
+    return { proxy };
+  },
+});
+```
