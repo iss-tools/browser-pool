@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@iss-ai/browser-pool": "file:../../",
+    "camoufox-js": "^0.2.22",
     "dotenv": "^17.4.2",
     "playwright": "^1.44.1"
   },

@@ -6,6 +6,7 @@ export async function startRedisServer() {
 
   const pool = new BrowserPool({
     maxWorkers: 5,
+    // browserType: 'camoufox', // 【进阶】如果你想启动最强防指纹浏览器，只需取消本行注释
     redisUrl,
     redisReliableMode: true, // 开启防丢失可靠队列
     redisReclaimOptions: {
