@@ -1,5 +1,7 @@
 import { Browser, BrowserContext, LaunchOptions, BrowserContextOptions } from 'playwright';
+import { EventEmitter } from 'events';
 import { Worker } from './Worker';
+import { IQueueProvider, MemoryQueueProvider, TaskQueueItem, TaskFunction } from './Queue';
 
 export interface BrowserPoolOptions {
   /** Number of concurrent workers (pages) */
@@ -20,10 +22,21 @@ export interface BrowserPoolOptions {
   userDataDir?: string;
   /** Optional: State to inject (cookies/localStorage) for isolated contexts */
   storageState?: string | { cookies: any[]; origins: any[] };
-  /** Dynamic context options resolver */
+  /** Dynamic context options resolver (for proxy, user-agent, viewport etc.) */
   getContextOptions?: () => BrowserContextOptions | Promise<BrowserContextOptions>;
   /** Resource types to block automatically */
   blockAssets?: ('image' | 'stylesheet' | 'media' | 'font' | 'script' | 'document')[];
+
+  /** Stealth plugin integration for Chromium (default: false) */
+  stealth?: boolean;
+  /** Cache requested assets in memory for speed (default: false) */
+  cacheAssets?: boolean;
+  /** Global rate limit delay between task execution in ms (default: 0) */
+  delayBetweenTasksMs?: number;
+  /** Interval to run health checks on idle workers in ms (default: 30000) */
+  healthCheckIntervalMs?: number;
+  /** Queue provider for distributed task handling (default: MemoryQueueProvider) */
+  queueProvider?: IQueueProvider<any>;
 }
 
 export interface ExecuteOptions {
@@ -32,30 +45,25 @@ export interface ExecuteOptions {
   priority?: number;
 }
 
-type TaskFunction<T> = (worker: Worker) => Promise<T>;
-
-interface TaskQueueItem<T> {
-  task: TaskFunction<T>;
-  resolve: (value: T | PromiseLike<T>) => void;
-  reject: (reason?: any) => void;
-  timeoutId: NodeJS.Timeout;
-  options: ExecuteOptions;
-  currentAttempt: number;
-}
-
-export class BrowserPool {
+export class BrowserPool extends EventEmitter {
   private browser: Browser | null = null;
   private browserContext: BrowserContext | null = null;
   private options: Required<BrowserPoolOptions>;
   private workers: Worker[] = [];
   private idleWorkers: Worker[] = [];
   private workerIdleTimers = new Map<Worker, NodeJS.Timeout>();
-  private taskQueue: TaskQueueItem<any>[] = [];
+
+  private queue: IQueueProvider<any>;
+
   private isInitializing = false;
   private initPromise: Promise<void> | null = null;
   private isDestroyed = false;
 
+  private lastTaskStartTime = 0;
+  private healthCheckTimer: NodeJS.Timeout | null = null;
+
   constructor(options: BrowserPoolOptions = {}) {
+    super();
     this.options = {
       maxWorkers: options.maxWorkers || 2,
       minWorkers: options.minWorkers || 0,
@@ -68,13 +76,42 @@ export class BrowserPool {
       storageState: options.storageState as any,
       getContextOptions: options.getContextOptions as any,
       blockAssets: options.blockAssets as any,
+      stealth: options.stealth || false,
+      cacheAssets: options.cacheAssets || false,
+      delayBetweenTasksMs: options.delayBetweenTasksMs || 0,
+      healthCheckIntervalMs: options.healthCheckIntervalMs || 30000,
+      queueProvider: options.queueProvider as any,
     };
+
+    this.queue = this.options.queueProvider || new MemoryQueueProvider<any>();
 
     if (this.options.userDataDir && this.options.maxWorkers > 1) {
       console.warn(
         '[BrowserPool] Warning: userDataDir is set with maxWorkers > 1. All concurrent tasks will share the same context/login state.'
       );
     }
+
+    this.startHealthCheck();
+  }
+
+  private startHealthCheck() {
+    this.healthCheckTimer = setInterval(async () => {
+      if (this.isDestroyed) return;
+      for (const worker of [...this.idleWorkers]) {
+        if (!worker.page || worker.page.isClosed()) continue;
+        try {
+          const probePromise = worker.page.evaluate('1');
+          const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('timeout')), 3000)
+          );
+          await Promise.race([probePromise, timeoutPromise]);
+        } catch (e) {
+          console.log(e);
+          this.emit('worker:zombie', worker);
+          await this.replaceWorker(worker);
+        }
+      }
+    }, this.options.healthCheckIntervalMs);
   }
 
   /**
@@ -91,11 +128,18 @@ export class BrowserPool {
 
       if (type === 'camoufox') {
         // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-        // @ts-ignore - Dynamically import camoufox-js so it doesn't break if not installed
+        // @ts-ignore
         engine = await import('camoufox-js');
       } else {
         const pw = await import('playwright');
-        engine = pw[type] || pw.chromium;
+        if (this.options.stealth && type === 'chromium') {
+          const { chromium } = await import('playwright-extra');
+          const stealth = await import('puppeteer-extra-plugin-stealth');
+          chromium.use(stealth.default());
+          engine = chromium;
+        } else {
+          engine = pw[type] || pw.chromium;
+        }
       }
 
       if (this.options.userDataDir) {
@@ -107,7 +151,6 @@ export class BrowserPool {
         this.browser = await engine.launch(this.options.launchOptions);
       }
 
-      // Create initial workers up to minWorkers
       for (let i = 0; i < this.options.minWorkers; i++) {
         await this.createWorker();
       }
@@ -129,8 +172,14 @@ export class BrowserPool {
       contextOptions = await this.options.getContextOptions();
     }
 
-    await worker.init(this.options.storageState, contextOptions, this.options.blockAssets);
+    await worker.init(
+      this.options.storageState,
+      contextOptions,
+      this.options.blockAssets,
+      this.options.cacheAssets
+    );
     this.workers.push(worker);
+    this.emit('worker:created', worker);
     this.markWorkerIdle(worker);
   }
 
@@ -144,6 +193,7 @@ export class BrowserPool {
           this.idleWorkers = this.idleWorkers.filter(w => w !== worker);
           this.workers = this.workers.filter(w => w !== worker);
           await worker.destroy().catch(() => {});
+          this.emit('worker:destroyed', worker);
         }
         this.workerIdleTimers.delete(worker);
       }, this.options.idleTimeoutMs);
@@ -164,11 +214,7 @@ export class BrowserPool {
     return worker;
   }
 
-  /**
-   * Replace a dead/crashed worker with a new one
-   */
   private async replaceWorker(oldWorker: Worker) {
-    // Remove from pools
     this.workers = this.workers.filter(w => w !== oldWorker);
     this.idleWorkers = this.idleWorkers.filter(w => w !== oldWorker);
     const timer = this.workerIdleTimers.get(oldWorker);
@@ -177,17 +223,13 @@ export class BrowserPool {
       this.workerIdleTimers.delete(oldWorker);
     }
     await oldWorker.destroy().catch(() => {});
+    this.emit('worker:destroyed', oldWorker);
 
     if (!this.isDestroyed) {
       await this.createWorker();
     }
   }
 
-  /**
-   * Execute a task using a free worker.
-   * @param task A function that receives a worker and returns a promise.
-   * @param options Execution options like retries and priority
-   */
   async execute<T>(task: TaskFunction<T>, options: ExecuteOptions = {}): Promise<T> {
     if (this.isDestroyed) throw new Error('Pool is destroyed');
     if (!this.browser && !this.isInitializing) {
@@ -195,143 +237,170 @@ export class BrowserPool {
     }
 
     return new Promise<T>((resolve, reject) => {
-      const timeoutId = setTimeout(() => {
-        // Remove from queue if it times out while waiting
-        const index = this.taskQueue.findIndex(item => item.resolve === resolve);
-        if (index !== -1) {
-          this.taskQueue.splice(index, 1);
+      (async () => {
+        const timeoutId = setTimeout(async () => {
+          await this.queue.removeByResolve(resolve);
+          reject(
+            new Error(
+              `Acquire timeout: Could not get a free worker within ${this.options.acquireTimeoutMs}ms`
+            )
+          );
+        }, this.options.acquireTimeoutMs);
+
+        const queueItem: TaskQueueItem<T> = {
+          task,
+          resolve,
+          reject,
+          timeoutId,
+          options: { retries: 0, priority: 0, retryDelayMs: 0, ...options },
+          currentAttempt: 1,
+        };
+
+        await this.queue.push(queueItem);
+        this.emit('task:queued', queueItem);
+
+        if (
+          this.idleWorkers.length === 0 &&
+          this.workers.length < this.options.maxWorkers &&
+          !this.isInitializing
+        ) {
+          this.createWorker().catch(console.error);
         }
-        reject(
-          new Error(
-            `Acquire timeout: Could not get a free worker within ${this.options.acquireTimeoutMs}ms`
-          )
-        );
-      }, this.options.acquireTimeoutMs);
 
-      this.taskQueue.push({
-        task,
-        resolve,
-        reject,
-        timeoutId,
-        options: { retries: 0, priority: 0, retryDelayMs: 0, ...options },
-        currentAttempt: 1,
-      });
-
-      // Sort by priority descending
-      this.taskQueue.sort((a, b) => b.options.priority! - a.options.priority!);
-
-      // Try to dynamically scale up if needed
-      if (
-        this.idleWorkers.length === 0 &&
-        this.workers.length < this.options.maxWorkers &&
-        !this.isInitializing
-      ) {
-        this.createWorker().catch(console.error);
-      }
-
-      this.processQueue();
+        this.processQueue();
+      })().catch(reject);
     });
   }
 
+  private isProcessingQueue = false;
+
   private async processQueue() {
-    if (this.isDestroyed || this.taskQueue.length === 0) {
-      return;
-    }
+    if (this.isDestroyed || this.isProcessingQueue) return;
+    const len = await this.queue.length();
+    if (len === 0) return;
 
-    const worker = this.claimIdleWorker();
-    if (!worker) return;
-
-    // Get the next task (already sorted by priority)
-    const queueItem = this.taskQueue.shift();
-    if (!queueItem) {
-      this.markWorkerIdle(worker);
-      return;
-    }
-
-    clearTimeout(queueItem.timeoutId);
-
-    let taskTimeoutId: NodeJS.Timeout | null = null;
+    this.isProcessingQueue = true;
     try {
-      // Task execution with timeout
-      const executePromise = async () => {
-        // Reset worker context before task to ensure isolation
-        let contextOptions: BrowserContextOptions | undefined;
-        if (this.options.getContextOptions && !this.options.userDataDir) {
-          contextOptions = await this.options.getContextOptions();
+      while (true) {
+        const qLen = await this.queue.length();
+        if (qLen === 0) {
+          this.emit('pool:exhausted');
+          break;
         }
-        await worker.reset(this.options.storageState, contextOptions, this.options.blockAssets);
-        return queueItem.task(worker);
-      };
 
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        taskTimeoutId = setTimeout(() => {
-          reject(new Error(`Task timeout: Exceeded ${this.options.taskTimeoutMs}ms`));
-        }, this.options.taskTimeoutMs);
-      });
+        const worker = this.claimIdleWorker();
+        if (!worker) break;
 
-      const result = await Promise.race([executePromise(), timeoutPromise]);
-      queueItem.resolve(result);
-    } catch (error) {
-      // Handle retry
-      if (queueItem.options.retries! > 0) {
-        queueItem.options.retries! -= 1;
-        queueItem.currentAttempt += 1;
+        const now = Date.now();
+        if (
+          this.options.delayBetweenTasksMs > 0 &&
+          now - this.lastTaskStartTime < this.options.delayBetweenTasksMs
+        ) {
+          this.markWorkerIdle(worker); // return worker to idle
+          const delay = this.options.delayBetweenTasksMs - (now - this.lastTaskStartTime);
+          setTimeout(() => this.processQueue(), delay);
+          break; // wait for delay
+        }
 
-        // Re-queue task after delay
-        const delay = queueItem.options.retryDelayMs || 0;
-        setTimeout(() => {
-          if (this.isDestroyed) {
-            queueItem.reject(new Error('Pool destroyed'));
-            return;
+        const queueItem = await this.queue.shift();
+        if (!queueItem) {
+          this.markWorkerIdle(worker);
+          break;
+        }
+
+        this.lastTaskStartTime = Date.now();
+        clearTimeout(queueItem.timeoutId);
+        this.emit('task:start', queueItem);
+
+        let taskTimeoutId: NodeJS.Timeout | null = null;
+
+        // Execute concurrently
+        (async () => {
+          try {
+            const executePromise = async () => {
+              let contextOptions: BrowserContextOptions | undefined;
+              if (this.options.getContextOptions && !this.options.userDataDir) {
+                contextOptions = await this.options.getContextOptions();
+              }
+              await worker.reset(
+                this.options.storageState,
+                contextOptions,
+                this.options.blockAssets,
+                this.options.cacheAssets
+              );
+              return queueItem.task(worker);
+            };
+
+            const timeoutPromise = new Promise<never>((_, reject) => {
+              taskTimeoutId = setTimeout(() => {
+                reject(new Error(`Task timeout: Exceeded ${this.options.taskTimeoutMs}ms`));
+              }, this.options.taskTimeoutMs);
+            });
+
+            const result = await Promise.race([executePromise(), timeoutPromise]);
+            queueItem.resolve(result);
+            this.emit('task:success', queueItem, result);
+          } catch (error) {
+            if (queueItem.options.retries! > 0) {
+              queueItem.options.retries! -= 1;
+              queueItem.currentAttempt += 1;
+
+              const delay = queueItem.options.retryDelayMs || 0;
+              this.emit('task:retry', queueItem, error);
+              setTimeout(async () => {
+                if (this.isDestroyed) {
+                  queueItem.reject(new Error('Pool destroyed'));
+                  return;
+                }
+                queueItem.timeoutId = setTimeout(async () => {
+                  await this.queue.removeByResolve(queueItem.resolve);
+                  queueItem.reject(
+                    new Error(
+                      `Acquire timeout: Could not get a free worker within ${this.options.acquireTimeoutMs}ms`
+                    )
+                  );
+                }, this.options.acquireTimeoutMs);
+
+                await this.queue.push(queueItem);
+                this.processQueue();
+              }, delay);
+            } else {
+              queueItem.reject(error);
+              this.emit('task:fail', queueItem, error);
+            }
+
+            if (
+              error instanceof Error &&
+              (error.message.includes('Task timeout') ||
+                error.message.includes('Target closed') ||
+                !worker.isHealthy())
+            ) {
+              await this.replaceWorker(worker);
+              return;
+            }
+          } finally {
+            if (taskTimeoutId) clearTimeout(taskTimeoutId);
+            if (this.workers.includes(worker) && worker.isHealthy()) {
+              this.markWorkerIdle(worker);
+            }
           }
-          queueItem.timeoutId = setTimeout(() => {
-            const index = this.taskQueue.findIndex(item => item.resolve === queueItem.resolve);
-            if (index !== -1) this.taskQueue.splice(index, 1);
-            queueItem.reject(
-              new Error(
-                `Acquire timeout: Could not get a free worker within ${this.options.acquireTimeoutMs}ms`
-              )
-            );
-          }, this.options.acquireTimeoutMs);
-
-          this.taskQueue.push(queueItem);
-          this.taskQueue.sort((a, b) => b.options.priority! - a.options.priority!);
-          this.processQueue();
-        }, delay);
-      } else {
-        queueItem.reject(error);
-      }
-
-      // If the error was a timeout or browser crash, we might need to recycle the worker
-      if (
-        error instanceof Error &&
-        (error.message.includes('Task timeout') ||
-          error.message.includes('Target closed') ||
-          !worker.isHealthy())
-      ) {
-        await this.replaceWorker(worker);
-        return; // replaceWorker will call createWorker -> markWorkerIdle -> processQueue
+        })();
       }
     } finally {
-      if (taskTimeoutId) clearTimeout(taskTimeoutId);
-
-      // Return worker to pool if still healthy
-      if (this.workers.includes(worker) && worker.isHealthy()) {
-        this.markWorkerIdle(worker);
-      }
+      this.isProcessingQueue = false;
     }
   }
 
-  /**
-   * Destroy the pool and all browsers
-   */
   async destroy() {
     this.isDestroyed = true;
-    this.taskQueue.forEach(item => {
+    if (this.healthCheckTimer) clearInterval(this.healthCheckTimer);
+
+    const items = await this.queue.getAll();
+    items.forEach(item => {
       clearTimeout(item.timeoutId);
       item.reject(new Error('Pool destroyed'));
     });
-    this.taskQueue = [];
+    await this.queue.clear();
 
     for (const timer of this.workerIdleTimers.values()) {
       clearTimeout(timer);

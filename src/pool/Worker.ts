@@ -6,6 +6,7 @@ export class Worker {
   public context: BrowserContext | null = null;
   public page: Page | null = null;
   public healthy = true;
+  private static memoryCache = new Map<string, { body: Buffer; contentType: string }>();
 
   constructor(browserOrContext: Browser | BrowserContext, isPersistent = false) {
     if (isPersistent) {
@@ -16,7 +17,12 @@ export class Worker {
     }
   }
 
-  async init(storageState?: any, contextOptions?: BrowserContextOptions, blockAssets?: string[]) {
+  async init(
+    storageState?: any,
+    contextOptions?: BrowserContextOptions,
+    blockAssets?: string[],
+    cacheAssets?: boolean
+  ) {
     if (this.browser) {
       if (this.context) {
         await this.destroyContext();
@@ -25,7 +31,7 @@ export class Worker {
         const mergedOptions: BrowserContextOptions = { ...contextOptions, storageState };
         this.context = await this.browser.newContext(mergedOptions);
         this.page = await this.context.newPage();
-        await this.setupBlockAssets(blockAssets);
+        await this.setupBlockAssets(blockAssets, cacheAssets);
         this.setupListeners();
       } catch (e) {
         this.healthy = false;
@@ -37,7 +43,7 @@ export class Worker {
           await this.page.close().catch(() => {});
         }
         this.page = await this.persistentContext.newPage();
-        await this.setupBlockAssets(blockAssets);
+        await this.setupBlockAssets(blockAssets, cacheAssets);
         this.setupListeners();
       } catch (e) {
         this.healthy = false;
@@ -57,15 +63,56 @@ export class Worker {
     this.healthy = true;
   }
 
-  private async setupBlockAssets(blockAssets?: string[]) {
-    if (!this.page || !blockAssets || blockAssets.length === 0) return;
-    await this.page.route('**/*', route => {
-      const type = route.request().resourceType();
-      if (blockAssets.includes(type)) {
-        route.abort().catch(() => {});
-      } else {
-        route.continue().catch(() => {});
+  private async setupBlockAssets(blockAssets?: string[], cacheAssets?: boolean) {
+    if (!this.page) return;
+    if ((!blockAssets || blockAssets.length === 0) && !cacheAssets) return;
+
+    await this.page.route('**/*', async route => {
+      const req = route.request();
+      const type = req.resourceType();
+
+      if (blockAssets && blockAssets.includes(type)) {
+        await route.abort().catch(() => {});
+        return;
       }
+
+      if (
+        cacheAssets &&
+        req.method() === 'GET' &&
+        ['script', 'stylesheet', 'image', 'font'].includes(type)
+      ) {
+        const url = req.url();
+        if (Worker.memoryCache.has(url)) {
+          const cached = Worker.memoryCache.get(url)!;
+          await route
+            .fulfill({
+              body: cached.body,
+              contentType: cached.contentType,
+            })
+            .catch(() => {});
+          return;
+        } else {
+          try {
+            const response = await route.fetch();
+            const body = await response.body();
+            const contentType = response.headers()['content-type'] || '';
+            Worker.memoryCache.set(url, { body, contentType });
+            await route
+              .fulfill({
+                response,
+                body,
+              })
+              .catch(() => {});
+            return;
+          } catch (e) {
+            console.log(e);
+            await route.continue().catch(() => {});
+            return;
+          }
+        }
+      }
+
+      await route.continue().catch(() => {});
     });
   }
 
@@ -74,8 +121,13 @@ export class Worker {
    * If not persistent, we close the current context and create a new one to clear cookies/cache.
    * If persistent, we just create a new page.
    */
-  async reset(storageState?: any, contextOptions?: BrowserContextOptions, blockAssets?: string[]) {
-    await this.init(storageState, contextOptions, blockAssets);
+  async reset(
+    storageState?: any,
+    contextOptions?: BrowserContextOptions,
+    blockAssets?: string[],
+    cacheAssets?: boolean
+  ) {
+    await this.init(storageState, contextOptions, blockAssets, cacheAssets);
   }
 
   isHealthy(): boolean {
