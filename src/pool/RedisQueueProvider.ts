@@ -87,7 +87,24 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
               const timesKey = `${this.queueKey}:processing_times`;
               this.publisher.hset(timesKey, data, Date.now()).catch(console.error);
 
-              const job: DistributedJob<any> = JSON.parse(data);
+              let job: DistributedJob<any>;
+              try {
+                job = JSON.parse(data);
+              } catch (parseError) {
+                console.error(
+                  '[RedisQueueProvider] Failed to parse job JSON, discarding poison pill:',
+                  parseError,
+                  data
+                );
+                this.publisher
+                  .pipeline()
+                  .lrem(this.processingQueueKey, 1, data)
+                  .hdel(timesKey, data)
+                  .exec()
+                  .catch(console.error);
+                continue;
+              }
+
               // Wait for execution to finish, then ACK by removing from processing queue
               Promise.resolve(handler(job)).finally(() => {
                 this.publisher
@@ -102,7 +119,17 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
             const result = await this.subscriber.brpop(this.queueKey, 1);
             if (result) {
               const [, data] = result;
-              const job: DistributedJob<any> = JSON.parse(data);
+              let job: DistributedJob<any>;
+              try {
+                job = JSON.parse(data);
+              } catch (parseError) {
+                console.error(
+                  '[RedisQueueProvider] Failed to parse job JSON, discarding poison pill:',
+                  parseError,
+                  data
+                );
+                continue;
+              }
 
               // Fire and forget, execution relies on internal pool queueing
               Promise.resolve(handler(job)).catch(console.error);
