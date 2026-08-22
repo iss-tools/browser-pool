@@ -1,0 +1,15 @@
+{
+  "name": "browser-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "@iss-ai/browser-pool": "file:../../",
+    "express": "^4.19.2",
+    "playwright": "1.44.1",
+    "camoufox-js": "^0.12.0"
+  }
+}

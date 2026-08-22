@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BrowserPool Control Center</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="glass-panel">
+    <h1><span class="gradient-text">BrowserPool</span> Control Center</h1>
+    <p class="subtitle">Visual configuration & fleet management dashboard.</p>
+
+    <div class="form-grid">
+      <div class="control-group">
+        <label>Browser Engine</label>
+        <select id="browserType">
+          <option value="chromium">Chromium (Default)</option>
+          <option value="firefox">Firefox</option>
+          <option value="webkit">WebKit</option>
+          <option value="camoufox">Camoufox (Anti-Detect)</option>
+        </select>
+      </div>
+
+      <div class="control-group">
+        <label>Concurrency (Max Workers)</label>
+        <input type="range" id="maxWorkers" min="1" max="20" value="1" oninput="document.getElementById('workers-val').innerText = this.value">
+        <span class="range-val"><span id="workers-val">1</span> instances</span>
+      </div>
+    </div>
+
+    <div class="control-group" style="margin-bottom: 32px;">
+      <label>Proxy Configuration (Optional)</label>
+      <input type="text" id="proxyStr" placeholder="e.g. http://username:password@1.2.3.4:8080">
+    </div>
+
+    <div class="switches-grid">
+      <label class="switch-container" title="If checked, browsers will run in the background invisibly.">
+        <input type="checkbox" id="headless">
+        <span class="slider"></span>
+        <span class="label-text">Headless Mode</span>
+      </label>
+
+      <label class="switch-container" title="Bypass Cloudflare, Datadome and bot protections.">
+        <input type="checkbox" id="stealth" checked>
+        <span class="slider"></span>
+        <span class="label-text">Stealth Protection</span>
+      </label>
+
+      <label class="switch-container" title="Each worker gets a completely blank isolated context.">
+        <input type="checkbox" id="strictIsolation" checked>
+        <span class="slider"></span>
+        <span class="label-text">Strict Isolation</span>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="btn-launch" class="btn primary">🚀 Launch Fleet</button>
+      <button id="btn-stop" class="btn danger">🛑 Destroy All</button>
+    </div>
+
+    <div id="status-console" class="console">
+      <div class="console-header">System Output Log</div>
+      <div id="log-output" class="log-output">System initialized. Waiting for commands...<br></div>
+    </div>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

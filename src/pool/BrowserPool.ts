@@ -224,12 +224,23 @@ export class BrowserPool extends EventEmitter {
       }
 
       if (this.options.userDataDir) {
-        this.browserContext = await engine.launchPersistentContext(
-          this.options.userDataDir,
-          this.options.launchOptions
-        );
+        if (type === 'camoufox') {
+          this.browserContext = await engine.Camoufox({
+            ...this.options.launchOptions,
+            profile: this.options.userDataDir,
+          });
+        } else {
+          this.browserContext = await engine.launchPersistentContext(
+            this.options.userDataDir,
+            this.options.launchOptions
+          );
+        }
       } else {
-        this.browser = await engine.launch(this.options.launchOptions);
+        if (type === 'camoufox') {
+          this.browser = await engine.Camoufox(this.options.launchOptions);
+        } else {
+          this.browser = await engine.launch(this.options.launchOptions);
+        }
       }
 
       for (let i = 0; i < this.options.minWorkers; i++) {
