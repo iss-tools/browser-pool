@@ -2,6 +2,13 @@ import { ExecuteOptions } from './BrowserPool';
 import { Worker } from './Worker';
 
 export type TaskFunction<T> = (worker: Worker) => Promise<T>;
+export type ActionHandler<P, R> = (worker: Worker, payload: P) => Promise<R>;
+
+export interface DistributedJob<P> {
+  action: string;
+  payload: P;
+  options?: ExecuteOptions;
+}
 
 export interface TaskQueueItem<T> {
   task: TaskFunction<T>;
@@ -24,6 +31,19 @@ export interface IQueueProvider<T> {
   length(): number | Promise<number>;
   clear(): void | Promise<void>;
   getAll(): TaskQueueItem<T>[] | Promise<TaskQueueItem<T>[]>; // 用于清空时 reject 全部
+}
+
+/**
+ * 分布式队列提供者接口
+ * 用于将跨机器的任务序列化发往 Redis 等中间件，并从中间件消费
+ */
+export interface IDistributedQueueProvider {
+  pushJob<P>(job: DistributedJob<P>): void | Promise<void>;
+  /**
+   * 注册消费监听器。Pool 会在后台调用此方法启动轮询或订阅。
+   */
+  consume(handler: (job: DistributedJob<any>) => Promise<void>): void | Promise<void>;
+  close?(): void | Promise<void>;
 }
 
 export class MemoryQueueProvider<T> implements IQueueProvider<T> {

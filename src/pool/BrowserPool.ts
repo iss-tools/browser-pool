@@ -1,7 +1,14 @@
 import { Browser, BrowserContext, LaunchOptions, BrowserContextOptions } from 'playwright';
 import { EventEmitter } from 'events';
 import { Worker } from './Worker';
-import { IQueueProvider, MemoryQueueProvider, TaskQueueItem, TaskFunction } from './Queue';
+import {
+  IQueueProvider,
+  MemoryQueueProvider,
+  TaskQueueItem,
+  TaskFunction,
+  IDistributedQueueProvider,
+  ActionHandler,
+} from './Queue';
 
 export interface BrowserPoolOptions {
   /** Number of concurrent workers (pages) */
@@ -37,6 +44,10 @@ export interface BrowserPoolOptions {
   healthCheckIntervalMs?: number;
   /** Queue provider for distributed task handling (default: MemoryQueueProvider) */
   queueProvider?: IQueueProvider<any>;
+  /** Maintain a buffer of pre-warmed idle workers for zero-delay starting (default: 0) */
+  preWarmBuffer?: number;
+  /** Distributed queue provider for Pub/Sub architecture */
+  distributedQueueProvider?: IDistributedQueueProvider;
 }
 
 export interface ExecuteOptions {
@@ -63,6 +74,8 @@ export class BrowserPool extends EventEmitter {
   private delayTimer: NodeJS.Timeout | null = null;
   private healthCheckTimer: NodeJS.Timeout | null = null;
 
+  private actionHandlers = new Map<string, ActionHandler<any, any>>();
+
   constructor(options: BrowserPoolOptions = {}) {
     super();
     this.options = {
@@ -82,6 +95,8 @@ export class BrowserPool extends EventEmitter {
       delayBetweenTasksMs: options.delayBetweenTasksMs || 0,
       healthCheckIntervalMs: options.healthCheckIntervalMs || 30000,
       queueProvider: options.queueProvider as any,
+      preWarmBuffer: options.preWarmBuffer || 0,
+      distributedQueueProvider: options.distributedQueueProvider as any,
     };
 
     this.queue = this.options.queueProvider || new MemoryQueueProvider<any>();
@@ -156,6 +171,19 @@ export class BrowserPool extends EventEmitter {
         await this.createWorker();
       }
       this.isInitializing = false;
+
+      if (this.options.distributedQueueProvider) {
+        this.options.distributedQueueProvider.consume(async job => {
+          const handler = this.actionHandlers.get(job.action);
+          if (handler) {
+            await this.execute(worker => handler(worker, job.payload), job.options).catch(e => {
+              this.emit('task:distributed:error', job, e);
+            });
+          } else {
+            console.warn(`[BrowserPool] No handler registered for action: ${job.action}`);
+          }
+        });
+      }
     })();
 
     return this.initPromise;
@@ -212,7 +240,16 @@ export class BrowserPool extends EventEmitter {
       clearTimeout(timer);
       this.workerIdleTimers.delete(worker);
     }
+    this.checkWarmup();
     return worker;
+  }
+
+  private checkWarmup(forceSpawn = false) {
+    if (this.isDestroyed || this.isInitializing) return;
+    const preWarmBuffer = Math.max(this.options.preWarmBuffer || 0, forceSpawn ? 1 : 0);
+    if (this.idleWorkers.length < preWarmBuffer && this.workers.length < this.options.maxWorkers) {
+      this.createWorker().catch(console.error);
+    }
   }
 
   private async replaceWorker(oldWorker: Worker) {
@@ -228,6 +265,25 @@ export class BrowserPool extends EventEmitter {
 
     if (!this.isDestroyed) {
       await this.createWorker();
+    }
+  }
+
+  registerAction<P, R>(action: string, handler: ActionHandler<P, R>) {
+    this.actionHandlers.set(action, handler);
+  }
+
+  async dispatch<P, R = any>(
+    action: string,
+    payload: P,
+    options: ExecuteOptions = {}
+  ): Promise<R | string> {
+    if (this.options.distributedQueueProvider) {
+      await this.options.distributedQueueProvider.pushJob({ action, payload, options });
+      return 'distributed-job-queued' as any;
+    } else {
+      const handler = this.actionHandlers.get(action);
+      if (!handler) throw new Error(`[BrowserPool] No handler registered for action: ${action}`);
+      return this.execute(worker => handler(worker, payload), options);
     }
   }
 
@@ -260,13 +316,7 @@ export class BrowserPool extends EventEmitter {
         await this.queue.push(queueItem);
         this.emit('task:queued', queueItem);
 
-        if (
-          this.idleWorkers.length === 0 &&
-          this.workers.length < this.options.maxWorkers &&
-          !this.isInitializing
-        ) {
-          this.createWorker().catch(console.error);
-        }
+        this.checkWarmup(true);
 
         this.processQueue();
       })().catch(reject);

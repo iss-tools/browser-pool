@@ -290,3 +290,121 @@ const pool = new BrowserPool({
   blockAssets: ['image', 'stylesheet', 'media', 'font'],
 });
 ```
+
+### 示例 10: 智能预热池 (Warm-up Buffer)
+
+如果你的业务对请求响应时间要求极高，开启预热池可以提前在后台启动空闲浏览器页签。当新任务到达时可以达到 **0ms** 启动延时。
+
+```typescript
+const pool = new BrowserPool({
+  maxWorkers: 10,
+  preWarmBuffer: 2, // 只要系统内的空闲 Worker 数量少于 2，且未达到 maxWorkers 限制，就会在后台自动创建新的 Worker 待命
+});
+```
+
+### 示例 11: 分布式架构 Action (Pub/Sub Pattern)
+
+`BrowserPool` 支持注册跨机器的分布式任务。你可以通过向 `registerAction` 注册处理器，并使用 `dispatch` 发送 JSON 格式的任务载荷，这完美兼容外挂式的 Redis 或 MQ。如果不外挂任何 MQ，默认会在单机内存中运行，与 `execute` 的行为一致。
+
+```typescript
+// 1. 预先注册 Action 处理器
+pool.registerAction('scrape_page', async (worker, payload: { url: string }) => {
+  await worker.page!.goto(payload.url);
+  return await worker.page!.title();
+});
+
+// 2. 派发任务 (单机环境下会返回执行结果，分布式环境下会立即压入 MQ)
+const result = await pool.dispatch(
+  'scrape_page',
+  { url: 'https://example.com' },
+  {
+    priority: 10, // 同样支持优先级等选项
+  }
+);
+console.log(result);
+```
+
+**如何外挂真实的 Redis/MQ 队列：**
+你需要实现 `IDistributedQueueProvider` 接口，并在初始化时传入。这样 `dispatch` 会把数据推到 Redis，而 Pool 会在后台变成消费者。
+
+```typescript
+import { IDistributedQueueProvider, DistributedJob } from 'browser-pool';
+
+class RedisQueueProvider implements IDistributedQueueProvider {
+  async pushJob<P>(job: DistributedJob<P>) {
+    await redis.lpush('browser:queue', JSON.stringify(job)); // 压入队列
+  }
+
+  async consume(handler: (job: DistributedJob<any>) => Promise<void>) {
+    while (true) {
+      // 阻塞式弹出任务
+      const data = await redis.brpop('browser:queue', 0);
+      const job = JSON.parse(data[1]);
+      await handler(job); // 丢给 Pool 执行对应的 Action
+    }
+  }
+}
+
+const pool = new BrowserPool({
+  distributedQueueProvider: new RedisQueueProvider(),
+});
+```
+
+### 示例 12: 无头环境终极隐身伪装 (Stealth Plugin)
+
+原生的 Chromium 容易被 Cloudflare 等盾牌识别。如果开启 `stealth`，框架会在底层自动集成 `playwright-extra` 和 `puppeteer-extra-plugin-stealth` 进行指纹擦除（需确保项目安装了这两个依赖）。
+
+```typescript
+const pool = new BrowserPool({
+  browserType: 'chromium',
+  stealth: true, // 启动 Stealth 反检测机制
+});
+```
+
+### 示例 13: 全局生命周期与监控事件流 (EventEmitter)
+
+`BrowserPool` 继承了原生的 `EventEmitter`，你可以轻松外挂各类监控探针或日志采集系统。
+
+```typescript
+pool.on('worker:created', worker => console.log('新 Worker 上线'));
+pool.on('worker:zombie', worker => console.warn('检测到无响应的僵尸进程!'));
+pool.on('task:success', (task, result) => console.log('任务爬取成功', result));
+pool.on('task:fail', (task, error) => console.error('任务彻底失败', error));
+pool.on('pool:exhausted', () => console.log('队列所有任务已清空'));
+```
+
+### 示例 14: 静态请求拦截与内存级加速 (Asset In-Memory Cache)
+
+爬取不同页面时常常需要加载同样的公共库（如 jQuery / Vue 等）。配合资源拦截功能，你可以开启 `cacheAssets`。
+
+```typescript
+const pool = new BrowserPool({
+  // 首个页面下载静态文件后，会存入 LRU 内存缓存。后续其他并发请求直接 0ms 拦截返回，不走网络！
+  cacheAssets: true,
+  blockAssets: ['image', 'media'], // 依然阻断图片和视频
+});
+```
+
+### 示例 15: 全局防封并发限流锁 (Global Rate Limiting)
+
+为了避免池子因为空闲 Worker 太多而造成瞬时高并发被目标网站封 IP，可以设置严格的请求间隔。
+
+```typescript
+const pool = new BrowserPool({
+  maxWorkers: 20,
+  // 无论有多少个 Worker 闲置待命，向网站派发任务的时间间隔至少为 2000 毫秒
+  delayBetweenTasksMs: 2000,
+});
+```
+
+### 示例 16: 僵尸进程健康度探针 (Zombie Health Check)
+
+针对爬虫代码因未知的异步错误卡死、内存泄露或无限阻塞等“假死”情况，框架提供自带的心跳扫描。
+
+```typescript
+const pool = new BrowserPool({
+  // 每 30 秒巡查一次，向空闲 Worker 发送 evaluate('1')。
+  // 若 3 秒未响应，主动判定为僵尸，将其猎杀并重建全新的 Worker 替补！
+  healthCheckIntervalMs: 30000,
+});
+```
