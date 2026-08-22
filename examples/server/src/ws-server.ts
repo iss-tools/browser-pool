@@ -9,6 +9,7 @@ export async function startWsServer() {
     const server = await chromium.launchServer({
       port: Number(port),
       headless: true,
+      wsPath: 'browser',
     });
 
     console.log(`[WS Server] Playwright Server 已启动！`);

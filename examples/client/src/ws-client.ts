@@ -1,12 +1,19 @@
 import { chromium } from 'playwright-core';
 import path from 'path';
+import * as dotenv from 'dotenv';
 
-// 为了方便本地测试，强制读取 server 示例里的 .env
-require('dotenv').config({ path: path.resolve(__dirname, '../../server/.env') });
+// 生产环境下建议读取当前目录的 .env 或系统环境变量
+// 为了方便本地测试，非生产环境下回退读取 server 示例里的 .env
+if (process.env.NODE_ENV !== 'production') {
+  dotenv.config({ path: path.resolve(__dirname, '../../server/.env') });
+} else {
+  dotenv.config();
+}
 
-const WS_PORT = process.env.WS_PORT || 3000;
-// 如果服务端部署在服务器上，将 127.0.0.1 替换为服务器 IP
-const WS_ENDPOINT = `ws://127.0.0.1:${WS_PORT}`;
+// 生产环境建议直接在环境变量中配置完整的 WS_ENDPOINT
+// 否则降级使用本地测试地址
+const WS_ENDPOINT =
+  process.env.WS_ENDPOINT || `ws://127.0.0.1:${process.env.WS_PORT || 3000}/browser`;
 
 async function run() {
   console.log(`[WS Client] 正在直连云端浏览器引擎: ${WS_ENDPOINT}`);

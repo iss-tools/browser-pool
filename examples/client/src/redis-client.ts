@@ -1,10 +1,15 @@
-import 'dotenv/config';
 import { Redis } from 'ioredis';
 import { randomUUID } from 'crypto';
 import path from 'path';
+import * as dotenv from 'dotenv';
 
-// 为了方便本地测试，强制读取 server 示例里的 .env
-require('dotenv').config({ path: path.resolve(__dirname, '../../server/.env') });
+// 生产环境下建议读取当前目录的 .env 或系统环境变量
+// 为了方便本地测试，非生产环境下回退读取 server 示例里的 .env
+if (process.env.NODE_ENV !== 'production') {
+  dotenv.config({ path: path.resolve(__dirname, '../../server/.env') });
+} else {
+  dotenv.config();
+}
 
 const port = process.env.REDIS_PORT || '6379';
 const pwd = process.env.REDIS_PASSWORD ? `:${process.env.REDIS_PASSWORD}@` : '';
