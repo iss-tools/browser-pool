@@ -80,6 +80,10 @@ export interface ExecuteOptions {
   retries?: number;
   retryDelayMs?: number;
   priority?: number;
+  /** 单个任务独立的代理配置 */
+  proxy?: { server: string; username?: string; password?: string; bypass?: string };
+  /** 单个任务独立的 Cookie/状态 */
+  storageState?: string | { cookies: any[]; origins: any[] };
 }
 
 export class BrowserPool extends EventEmitter {
@@ -446,12 +450,20 @@ export class BrowserPool extends EventEmitter {
               if (this.options.getContextOptions && !this.options.userDataDir) {
                 contextOptions = await this.options.getContextOptions();
               }
+
+              if (queueItem.options.proxy) {
+                contextOptions = { ...contextOptions, proxy: queueItem.options.proxy };
+              }
+
+              // 如果指定了独立代理，强制走硬隔离 (必须销毁旧 context 重建)
+              const forceStrict = this.options.strictIsolation || !!queueItem.options.proxy;
+
               await worker.reset(
-                this.options.storageState,
+                queueItem.options.storageState || this.options.storageState,
                 contextOptions,
                 this.options.blockAssets,
                 this.options.cacheAssets,
-                this.options.strictIsolation
+                forceStrict
               );
               return queueItem.task(worker);
             };

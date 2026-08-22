@@ -94,7 +94,24 @@ export interface BrowserPoolOptions {
 }
 ```
 
-### 2. `BrowserPool` 类
+### 2. 执行选项接口 `ExecuteOptions`
+
+```typescript
+interface ExecuteOptions {
+  // 如果任务失败（如超时或页面崩溃），自动重试的次数 (默认: 0)
+  retries?: number;
+  // 重试前的等待延迟（毫秒）(默认: 0)
+  retryDelayMs?: number;
+  // 任务在本地队列中的优先级，数字越大越优先出队 (默认: 0)
+  priority?: number;
+  // 为当前任务单独指定代理配置（若指定，即使开启了软隔离也会强制重建上下文）
+  proxy?: { server: string; username?: string; password?: string; bypass?: string };
+  // 为当前任务单独指定 storageState (如不同的登录 Cookie)
+  storageState?: string | { cookies: any[]; origins: any[] };
+}
+```
+
+### 3. `BrowserPool` 类
 
 #### `constructor(options?: BrowserPoolOptions)`
 
@@ -329,6 +346,37 @@ pool
     console.error('重试3次依然失败', err);
   });
 ```
+
+### 示例 7.1: 单任务独立的代理配置与状态 (Per-Task Proxy & StorageState)
+
+在处理反爬严格的网站时，你可能需要每个任务使用不同的动态代理 IP，或者使用不同的用户身份（Cookies）执行操作。
+`execute()` 方法的 `ExecuteOptions` 支持直接为单个任务覆盖 `proxy` 和 `storageState`。
+
+```typescript
+// 任务 A: 使用美国 IP 和用户 1 的 Cookie
+await pool.execute(
+  async worker => {
+    await worker.page!.goto('https://api.myip.com');
+    console.log(await worker.page!.textContent('body'));
+  },
+  {
+    proxy: { server: 'http://us-proxy.example.com:8080' },
+    storageState: 'user1_cookies.json',
+  }
+);
+
+// 任务 B: 使用日本 IP
+await pool.execute(
+  async worker => {
+    await worker.page!.goto('https://api.myip.com');
+  },
+  {
+    proxy: { server: 'http://jp-proxy.example.com:8080' },
+  }
+);
+```
+
+> **注意**：如果在初始化连接池时开启了 `strictIsolation: false`（极速软隔离复用模式），当给某个任务**单独指定代理 `proxy`** 时，底层引擎会自动识别并强制执行一次“硬隔离（销毁旧 Context 并重建）”，因为 Chromium 不允许动态修改存量 Context 的代理。
 
 ### 示例 8: 按需拉起与弹性缩容 (Lazy Init & Auto Scaling)
 
