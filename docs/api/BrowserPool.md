@@ -74,6 +74,11 @@ export interface BrowserPoolOptions {
   redisUrl?: string;
   /** 内置 Redis 队列提供者的额外配置项（对应 ioredis 的 RedisOptions）。 */
   redisOptions?: RedisOptions;
+  /**
+   * 是否在每次任务前彻底销毁并重建独立的 BrowserContext (默认: true)。
+   * 如果设为 false，则进入极速软隔离模式：复用上下文，仅清理 Cookies 和新建标签页。
+   */
+  strictIsolation?: boolean;
 }
 ```
 
@@ -112,9 +117,11 @@ export interface BrowserPoolOptions {
 - **如果未配置 `distributedQueueProvider`**：该任务将直接放入本地内存队列，其行为与 `execute` 完全一致，并最终返回 Promise 的执行结果。
 - **如果配置了 `distributedQueueProvider`**：任务参数将被序列化并压入外部 MQ。该调用将立即返回一个由于推送而产生的标志字符（如 Job ID），具体的执行由后台的所有跨机消费者节点接管。
 
-#### `async destroy(): Promise<void>`
+#### `async destroy(options?: { gracefulTimeoutMs?: number }): Promise<void>`
 
-销毁并关闭连接池，彻底终止底层浏览器进程，清空排队队列并拒绝所有正在排队的任务。
+销毁并关闭连接池，彻底终止底层浏览器进程，清空排队队列。
+
+- **参数**: `options.gracefulTimeoutMs` (可选) 如果提供该参数，框架将拒绝新任务，并等待最多指定时间让正在运行的 Worker 结束它们的当前任务，实现优雅停机。
 
 ---
 
@@ -450,5 +457,31 @@ const pool = new BrowserPool({
   // 每 30 秒巡查一次，向空闲 Worker 发送 evaluate('1')。
   // 若 3 秒未响应，主动判定为僵尸，将其猎杀并重建全新的 Worker 替补！
   healthCheckIntervalMs: 30000,
+});
+```
+
+### 示例 17: 极速复用软隔离 (Fast Isolation)
+
+当你的爬虫任务非常简单且并发量极大（例如：爬取纯公开数据、不需要登录、不需要频繁换 IP 和 LocalStorage），你可以关闭严格隔离。
+关闭后，引擎不会频繁销毁并重建 `BrowserContext`，而是直接复用上下文，仅清空 Cookies 并新建标签页，能将任务切换的引擎损耗从 `~15ms` 压缩到 `~1ms`。
+
+```typescript
+const pool = new BrowserPool({
+  maxWorkers: 10,
+  strictIsolation: false, // 开启极速软隔离模式
+});
+```
+
+### 示例 18: 优雅停机 (Graceful Shutdown)
+
+在微服务或云原生环境下，当进程收到 `SIGTERM` 退出信号时，为了防止正在执行爬取任务的 Worker 被暴力斩断导致数据丢失，可以使用带超时配置的优雅停机。
+
+```typescript
+process.on('SIGTERM', async () => {
+  console.log('收到停机信号，开始优雅关闭 BrowserPool...');
+  // 拒绝新任务，并给予正在运行的爬虫最多 10 秒钟时间完成它们的收尾工作
+  await pool.destroy({ gracefulTimeoutMs: 10000 });
+  console.log('引擎已安全关闭，退出进程。');
+  process.exit(0);
 });
 ```

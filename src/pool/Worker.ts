@@ -21,15 +21,26 @@ export class Worker {
     storageState?: any,
     contextOptions?: BrowserContextOptions,
     blockAssets?: string[],
-    cacheAssets?: boolean
+    cacheAssets?: boolean,
+    strictIsolation: boolean = true
   ) {
     if (this.browser) {
-      if (this.context) {
+      if (this.context && strictIsolation) {
         await this.destroyContext();
       }
       try {
-        const mergedOptions: BrowserContextOptions = { ...contextOptions, storageState };
-        this.context = await this.browser.newContext(mergedOptions);
+        if (!this.context) {
+          const mergedOptions: BrowserContextOptions = { ...contextOptions, storageState };
+          this.context = await this.browser.newContext(mergedOptions);
+        } else {
+          // 极速软隔离模式：复用 Context，仅关页面，按需清理 Cookie
+          if (this.page && !this.page.isClosed()) {
+            await this.page.close().catch(() => {});
+          }
+          if (!storageState) {
+            await this.context.clearCookies().catch(() => {});
+          }
+        }
         this.page = await this.context.newPage();
         await this.setupBlockAssets(blockAssets, cacheAssets);
         this.setupListeners();
@@ -132,9 +143,10 @@ export class Worker {
     storageState?: any,
     contextOptions?: BrowserContextOptions,
     blockAssets?: string[],
-    cacheAssets?: boolean
+    cacheAssets?: boolean,
+    strictIsolation: boolean = true
   ) {
-    await this.init(storageState, contextOptions, blockAssets, cacheAssets);
+    await this.init(storageState, contextOptions, blockAssets, cacheAssets, strictIsolation);
   }
 
   isHealthy(): boolean {

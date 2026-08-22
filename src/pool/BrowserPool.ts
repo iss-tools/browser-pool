@@ -57,6 +57,11 @@ export interface BrowserPoolOptions {
   redisUrl?: string;
   /** Built-in Redis queue provider extra options (maps to ioredis RedisOptions). */
   redisOptions?: RedisOptions;
+  /**
+   * 是否在每次任务前彻底销毁并重建独立的 BrowserContext (默认: true)。
+   * 如果设为 false，则进入极速软隔离模式：复用上下文，仅清理 Cookies 和新建标签页。
+   */
+  strictIsolation?: boolean;
 }
 
 export interface ExecuteOptions {
@@ -78,12 +83,13 @@ export class BrowserPool extends EventEmitter {
   private isInitializing = false;
   private initPromise: Promise<void> | null = null;
   private isDestroyed = false;
-
-  private lastTaskStartTime = 0;
-  private delayTimer: NodeJS.Timeout | null = null;
+  private isShuttingDown = false;
   private healthCheckTimer: NodeJS.Timeout | null = null;
 
   private actionHandlers = new Map<string, ActionHandler<any, any>>();
+  private isProcessingQueue = false;
+  private delayTimer: NodeJS.Timeout | null = null;
+  private lastTaskStartTime = 0;
 
   constructor(options: BrowserPoolOptions = {}) {
     super();
@@ -108,6 +114,7 @@ export class BrowserPool extends EventEmitter {
       distributedQueueProvider: options.distributedQueueProvider as any,
       redisUrl: options.redisUrl as any,
       redisOptions: options.redisOptions as any,
+      strictIsolation: options.strictIsolation ?? true,
     };
 
     if (
@@ -233,7 +240,8 @@ export class BrowserPool extends EventEmitter {
       this.options.storageState,
       contextOptions,
       this.options.blockAssets,
-      this.options.cacheAssets
+      this.options.cacheAssets,
+      this.options.strictIsolation
     );
     this.workers.push(worker);
     this.emit('worker:created', worker);
@@ -316,7 +324,8 @@ export class BrowserPool extends EventEmitter {
   }
 
   async execute<T>(task: TaskFunction<T>, options: ExecuteOptions = {}): Promise<T> {
-    if (this.isDestroyed) throw new Error('Pool is destroyed');
+    if (this.isDestroyed || this.isShuttingDown)
+      throw new Error('Pool is destroyed or shutting down');
     if (!this.browser && !this.isInitializing) {
       await this.init();
     }
@@ -350,8 +359,6 @@ export class BrowserPool extends EventEmitter {
       })().catch(reject);
     });
   }
-
-  private isProcessingQueue = false;
 
   private async processQueue() {
     if (this.isDestroyed || this.isProcessingQueue) return;
@@ -410,7 +417,8 @@ export class BrowserPool extends EventEmitter {
                 this.options.storageState,
                 contextOptions,
                 this.options.blockAssets,
-                this.options.cacheAssets
+                this.options.cacheAssets,
+                this.options.strictIsolation
               );
               return queueItem.task(worker);
             };
@@ -475,7 +483,19 @@ export class BrowserPool extends EventEmitter {
     }
   }
 
-  async destroy() {
+  async destroy(options?: { gracefulTimeoutMs?: number }) {
+    if (this.isDestroyed || this.isShuttingDown) return;
+    this.isShuttingDown = true;
+
+    if (options?.gracefulTimeoutMs) {
+      const startTime = Date.now();
+      // 等待所有运行中的 Worker 结束任务
+      while (this.workers.length > this.idleWorkers.length) {
+        if (Date.now() - startTime > options.gracefulTimeoutMs) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+    }
+
     this.isDestroyed = true;
     if (this.healthCheckTimer) clearInterval(this.healthCheckTimer);
 
