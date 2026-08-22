@@ -1,5 +1,6 @@
 import { Browser, BrowserContext, LaunchOptions, BrowserContextOptions } from 'playwright';
 import { EventEmitter } from 'events';
+import type { RedisOptions } from 'ioredis';
 import { Worker } from './Worker';
 import {
   IQueueProvider,
@@ -9,6 +10,7 @@ import {
   IDistributedQueueProvider,
   ActionHandler,
 } from './Queue';
+import { RedisQueueProvider } from './RedisQueueProvider';
 
 export interface BrowserPoolOptions {
   /** Number of concurrent workers (pages) */
@@ -48,6 +50,13 @@ export interface BrowserPoolOptions {
   preWarmBuffer?: number;
   /** Distributed queue provider for Pub/Sub architecture */
   distributedQueueProvider?: IDistributedQueueProvider;
+  /**
+   * 内置 Redis 队列提供者的连接 URL。配置后自动开启分布式 MQ 模式。
+   * 支持带有密码的 URL，例如：'redis://:mypassword@127.0.0.1:6379'
+   */
+  redisUrl?: string;
+  /** 内置 Redis 队列提供者的额外配置项（对应 ioredis 的 RedisOptions）。 */
+  redisOptions?: RedisOptions;
 }
 
 export interface ExecuteOptions {
@@ -97,7 +106,19 @@ export class BrowserPool extends EventEmitter {
       queueProvider: options.queueProvider as any,
       preWarmBuffer: options.preWarmBuffer || 0,
       distributedQueueProvider: options.distributedQueueProvider as any,
+      redisUrl: options.redisUrl as any,
+      redisOptions: options.redisOptions as any,
     };
+
+    if (
+      (this.options.redisUrl || this.options.redisOptions) &&
+      !this.options.distributedQueueProvider
+    ) {
+      this.options.distributedQueueProvider = new RedisQueueProvider({
+        redisUrl: this.options.redisUrl,
+        redisOptions: this.options.redisOptions,
+      });
+    }
 
     this.queue = this.options.queueProvider || new MemoryQueueProvider<any>();
 

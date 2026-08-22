@@ -41,8 +41,13 @@ export interface IDistributedQueueProvider {
   pushJob<P>(job: DistributedJob<P>): void | Promise<void>;
   /**
    * 注册消费监听器。Pool 会在后台调用此方法启动轮询或订阅。
+   * @param handler 任务处理回调 (不应阻塞等待任务完成)
+   * @param canConsume 用于向 MQ 报告当前节点是否有空闲容量拉取新任务
    */
-  consume(handler: (job: DistributedJob<any>) => Promise<void>): void | Promise<void>;
+  consume(
+    handler: (job: DistributedJob<any>) => Promise<void> | void,
+    canConsume?: () => boolean | Promise<boolean>
+  ): void | Promise<void>;
   close?(): void | Promise<void>;
 }
 

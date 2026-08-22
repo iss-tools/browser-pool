@@ -67,6 +67,13 @@ export interface BrowserPoolOptions {
   preWarmBuffer?: number;
   /** 分布式队列提供者（如 Redis）。开启后系统将转入 Pub/Sub 分布式模式，接受跨机器的任务调度。 */
   distributedQueueProvider?: IDistributedQueueProvider;
+  /**
+   * 内置 Redis 队列提供者的连接 URL。配置后自动开启分布式 MQ 模式。
+   * 支持带有密码的 URL，例如：'redis://:mypassword@127.0.0.1:6379'
+   */
+  redisUrl?: string;
+  /** 内置 Redis 队列提供者的额外配置项（对应 ioredis 的 RedisOptions）。 */
+  redisOptions?: RedisOptions;
 }
 ```
 
@@ -358,30 +365,25 @@ console.log(result);
 ```
 
 **如何外挂真实的 Redis/MQ 队列：**
-你需要实现 `IDistributedQueueProvider` 接口，并在初始化时传入。这样 `dispatch` 会把数据推到 Redis，而 Pool 会在后台变成消费者。
+
+由于我们内置了强大的 `RedisQueueProvider`，你**完全不需要自己写任何接口代码**！只需要在初始化时传入 `redisUrl`，底层就会自动实例化一套基于 `ioredis` 的双工长轮询机制，接管整个集群的任务分发与消费。
 
 ```typescript
-import { IDistributedQueueProvider, DistributedJob } from 'browser-pool';
-
-class RedisQueueProvider implements IDistributedQueueProvider {
-  async pushJob<P>(job: DistributedJob<P>) {
-    await redis.lpush('browser:queue', JSON.stringify(job)); // 压入队列
-  }
-
-  async consume(handler: (job: DistributedJob<any>) => Promise<void>) {
-    while (true) {
-      // 阻塞式弹出任务
-      const data = await redis.brpop('browser:queue', 0);
-      const job = JSON.parse(data[1]);
-      await handler(job); // 丢给 Pool 执行对应的 Action
-    }
-  }
-}
-
 const pool = new BrowserPool({
-  distributedQueueProvider: new RedisQueueProvider(),
+  maxWorkers: 5,
+  /**
+   * 内置 Redis 队列提供者的连接 URL。配置后自动开启分布式 MQ 模式。
+   * 支持带有密码的 URL，例如：'redis://:mypassword@127.0.0.1:6379'
+   */
+  redisUrl: 'redis://127.0.0.1:6379',
+  /** 内置 Redis 队列提供者的额外配置项（对应 ioredis 的 RedisOptions）。 */
+  redisOptions: {
+    // ...
+  },
 });
 ```
+
+_如果你使用的是除 Redis 外的其他非标 MQ (如 RabbitMQ, Kafka)，依然可以通过传入实现了 `IDistributedQueueProvider` 的 `distributedQueueProvider` 参数进行自定义外挂。_
 
 ### 示例 12: 无头环境终极隐身伪装 (Stealth Plugin)
 
