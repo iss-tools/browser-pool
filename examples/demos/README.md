@@ -1,36 +1,53 @@
-# Browser Pool 实战兵器谱 (Demos)
+# BrowserPool 高阶演示 (Demos)
 
-这里精选了三种最常见的复杂爬虫实战场景。这些代码全部基于你编写的 `@iss-ai/browser-pool` 框架，开箱即用，可以直接用来感受它的实战威力。
+这里包含了一些在实际生产中极其常见的**爬虫与自动化高频场景**。它们利用 `@iss-ai/browser-pool` 提供的并发池和防指纹能力，展示了如何优雅地解决复杂问题。
 
-## 准备工作
+## 📦 依赖安装
 
-```bash
-# 确保在 demos 目录下安装了依赖 (主要包含 tsx 执行器)
-pnpm install
-```
+1. **安装包依赖**:
+   ```bash
+   pnpm install
+   ```
+2. **下载浏览器内核 (重要)**:
+   在运行代码之前，必须确保本地已经下载了底层的浏览器二进制内核：
+   ```bash
+   # 下载默认的 Playwright 内核 (Chromium / Firefox / WebKit)
+   npx playwright install
 
-## 🚀 武器库
+   # 下载 Camoufox 防指纹专用内核 (可选，如果你要用 camoufox)
+   npx camoufox fetch
+   ```
+3. **说明**:
+   本目录直接使用根目录编译后的 `@iss-ai/browser-pool`，并内置了 `tsx` 供你直接运行 TypeScript 文件，无需提前编译。
 
-### 01. 批量并发截图任务 (并发调度演示)
+## 🛠️ 运行演示案例
 
-演示了如何优雅地向含有 3 个并发线程的池子**同时投放 5 个高强度**的页面截图任务，并观赏它底层的调度器是如何自动阻塞排队和压榨并发性能的。
+所有的 Demo 都可以直接通过 `pnpm run start` 在本地运行。
 
-```bash
-pnpm run demo:1
-```
+### Demo 1: 批量并发截图 (Screenshot Batch)
 
-### 02. 原生 DOM 结构化数据提取 (沙盒穿透演示)
-
-告别沉重缓慢的 Cheerio 和易错的正则。这段代码演示了如何直穿浏览器的 V8 沙盒，用浏览器自带的 `document.querySelector` 提取 Hacker News 首页的第一手结构化新闻（标题、链接）。
-
-```bash
-pnpm run demo:2
-```
-
-### 03. 模拟瀑布流自动下滚 (AJAX 懒加载克星)
-
-懒加载（Infinite Scroll）是传统 HTTP 爬虫的绝对克星。这段代码演示了通过向页面动态注入 JS 代码模拟人肉向下滚轮，强制触发网站后端的 AJAX 请求加载新数据，并在全量渲染完毕后统揽全局。
+展示如何瞬间拉起多个 Worker，高并发地前往不同的 URL 进行截图，并自动释放资源。
 
 ```bash
-pnpm run demo:3
+pnpm run start 01-screenshot-batch.ts
 ```
+
+### Demo 2: 数据提取与解析 (Extract Data)
+
+展示如何优雅地注入 JavaScript 脚本到页面中，提取复杂的 DOM 数据（如新闻列表、商品详情等），并返回结构化的 JSON 数据。
+
+```bash
+pnpm run start 02-extract-data.ts
+```
+
+### Demo 3: 无限滚动加载 (Infinite Scroll)
+
+展示如何模拟真实人类行为，平滑滚动页面到底部，直到所有异步数据（如瀑布流图片、Twitter 时间线）全部加载完毕再进行抓取。
+
+```bash
+pnpm run start 03-infinite-scroll.ts
+```
+
+## 🚀 如何在业务中复用
+
+你可以把这些脚本直接复制到你自己的项目中，只需要稍微修改 `BrowserPool` 的初始化参数（例如开启 `stealth: true` 或换用 `camoufox` 内核），即可立刻打造一个全自动且免风控的数据采集器。

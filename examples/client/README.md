@@ -1,28 +1,45 @@
-# Browser-as-a-Service 客户端调用示例
+# BrowserPool Client Example
 
-这是一个**极度轻量级**的客户端工程。它完美展示了 BaaS (Browser as a Service) 的核心魅力：客户端**不需要**安装庞大缓慢的 Chromium 浏览器内核，也不需要消耗大量的本地内存去执行网页渲染，只需要极其轻量的依赖即可召唤云端的算力。
+这是 `@iss-ai/browser-pool` 的客户端示例代码。客户端不需要直接运行和维护浏览器进程，而是通过 **Redis 队列** 或 **WebSocket** 远程驱动 `examples/server` 中的浏览器池。
 
-## 准备工作
+## 📦 依赖安装与配置
 
-请确保你已经在 `examples/server` 目录下启动了服务端。
+1. **安装依赖**:
+   ```bash
+   pnpm install
+   ```
+2. **环境变量**:
+   你需要连接到与 Server 相同的 Redis 实例。复制 `.env.example`（如果没有，请手动创建）并配置 Redis 密码：
+   ```bash
+   cp .env.example .env
+   ```
+
+## 🛠️ 本地运行演示
+
+我们提供了两种远程调用 Server 的方式：
+
+### 1. Redis 队列模式 (推荐用于爬虫/批处理)
+
+客户端将任务以 JSON 格式推送到 Redis 队列，Server 端的空闲 Worker 抢占任务并执行，最后将结果写回 Redis。
 
 ```bash
-pnpm install
+pnpm run start:redis
 ```
 
-## 测试路线 A: Redis 分布式队列
+_提示：运行此命令前，请确保 `examples/server` 已经处于运行状态。_
 
-这种方式适合高并发、全自动的微服务架构。客户端只负责生产任务，不需要与服务端保持长链接，完全解耦。你可以随时用 Python / Go / Java 重写这个极简的 Client。
+### 2. WebSocket 模式 (推荐用于强交互/调试)
+
+客户端通过 Playwright 官方的 WebSocket 连接直接接入远程浏览器的 CDP，就像在本地控制浏览器一样。
 
 ```bash
-pnpm run test:redis
+pnpm run start:ws
 ```
 
-## 测试路线 B: WebSocket CDP 原生直连
+## 🚀 生产环境部署
 
-如果你更喜欢在客户端使用你最熟悉的 Playwright API (`page.goto`, `page.click`) 来一步步调试 DOM，但又不想忍受本地启动浏览器的卡顿，可以使用这条路线！
-客户端依赖的是体积仅几 MB 的 `playwright-core`。
+客户端代码通常被集成到你的业务主服务（如 Next.js 后端、NestJS、Spring Boot 等）中。在生产环境下，你只需要：
 
-```bash
-pnpm run test:ws
-```
+1. 安装 `@iss-ai/browser-pool` 和 `ioredis`。
+2. 将 `src/redis-client.ts` 中的调用逻辑直接复制到你的业务代码里。
+3. 部署你的业务服务，它会自动向 BrowserPool Server 投递任务。

@@ -1,41 +1,65 @@
-# Browser-as-a-Service 服务端示例
+# BrowserPool Server Example
 
-这个项目展示了如何将 `@iss-ai/browser-pool` 包装成一个常驻运行的微服务（Browser-as-a-Service）。
+这是一个基于 `@iss-ai/browser-pool` 构建的分布式浏览器池服务端点。它同时提供了：
 
-## 启动模式
+1. **Redis 任务队列**：可以从分布式的环境中消费任务，并自动分配给空闲的浏览器 Worker。
+2. **WebSocket CDP 服务**：可以通过 WebSocket 连接，暴露原始的 Playwright CDP 端点。
 
-你可以通过环境变量 `SERVER_MODE` 来控制启动哪种模式，默认为 `ALL`（同时启动）。
+## 📦 环境要求与依赖安装
 
-- `SERVER_MODE=REDIS`: 只启动基于 Redis 队列的监听服务。客户端只需通过 Redis 推送 JSON 即可。
-- `SERVER_MODE=WS`: 只启动原生的 Playwright WebSocket Server。极客客户端可通过 `chromium.connect({ wsEndpoint: ... })` 直连编写原生控制代码。
+在启动本服务之前，你需要准备以下基础设施：
 
-## 运行方式
+1. **Node.js**: v18 或以上。
+2. **Redis**: 需要一个运行中的 Redis 服务（用于分布式队列）。
+   - 如果你没有 Redis，可以使用 Docker 快速启动一个：`docker run -p 6379:6379 -d redis`
+3. **安装依赖**:
+   ```bash
+   pnpm install
+   ```
+4. **环境变量配置**:
+   复制 `.env.example` 到 `.env`，并填写对应的端口和 Redis 密码：
+   ```bash
+   cp .env.example .env
+   ```
 
-### 1. 本地开发调试 (Dev)
+## 🛠️ 本地开发运行
 
 ```bash
-# 安装依赖
-pnpm install
-
-# 确保本机已启动 redis
-# 启动热更新环境
 pnpm run dev
 ```
 
-### 2. 物理服务器部署 (PM2)
+该命令会启动 `src/redis-server.ts` 和 `src/ws-server.ts`，你可以修改代码并自动热更新。
+
+## 🚀 生产环境部署
+
+### 方案 A：使用 PM2 部署 (宿主机直接运行)
+
+如果你想在宿主机直接发挥最佳性能，推荐使用 PM2：
 
 ```bash
+# 1. 全局安装 pm2
+npm install -g pm2
+
+# 2. 编译项目 (如果使用的是 TS)
 pnpm run build
-pm2 start ecosystem.config.js
+
+# 3. 使用 pm2 启动服务端
+pm2 start pm2.config.js
 ```
 
-### 3. Docker 云原生部署 (最佳实践)
+### 方案 B：使用 Docker 部署 (隔离环境)
 
-无需在宿主机安装任何 Node.js 和复杂的浏览器依赖库，一键起飞：
+我们提供了一个开箱即用的 `Dockerfile`，它内置了 Playwright 和 Camoufox 所需的全部环境（包括底层 C++ 依赖和 fetch 指令）。
 
 ```bash
-docker-compose up -d
-```
+# 1. 构建 Docker 镜像
+docker build -t browser-pool-server .
 
-> **⚠️ 注意**: 在直接进行 docker build 之前，由于目前的示例代码在 `package.json` 中使用了本地符号链接 `"@iss-ai/browser-pool": "file:../../"`，在 Docker 内部会因为找不到相对路径而安装失败。
-> 请先将其修改为正式发布的 NPM 版本（如 `^0.0.3`），然后再运行 `docker-compose`。
+# 2. 运行容器 (记得把需要的端口和 Redis 连接注入)
+docker run -d \
+  --name browser-server \
+  -p 3000:3000 \
+  -p 6379:6379 \
+  -e REDIS_HOST=host.docker.internal \
+  browser-pool-server
+```
