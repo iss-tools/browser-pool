@@ -24,7 +24,7 @@ export async function startRedisServer() {
   });
 
   // 注册 Action: 'scrape_title'
-  pool.registerAction('scrape_title', async (worker, payload) => {
+  pool.registerAction('scrape_title', async (worker, payload: { url: string }) => {
     console.log(`[Worker] 开始执行抓取任务: ${payload.url}`);
     await worker.page!.goto(payload.url, { waitUntil: 'domcontentloaded' });
     const title = await worker.page!.title();
@@ -32,7 +32,7 @@ export async function startRedisServer() {
   });
 
   // 注册 Action: 'screenshot'
-  pool.registerAction('screenshot', async (worker, payload) => {
+  pool.registerAction('screenshot', async (worker, payload: { url: string }) => {
     console.log(`[Worker] 开始执行截图任务: ${payload.url}`);
     await worker.page!.goto(payload.url);
     const buffer = await worker.page!.screenshot({ fullPage: true });

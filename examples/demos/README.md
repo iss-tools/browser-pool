@@ -15,7 +15,7 @@
    npx playwright install
 
    # 下载 Camoufox 防指纹专用内核 (可选，如果你要用 camoufox)
-   npx camoufox fetch
+   npx camoufox-js fetch
    ```
 3. **说明**:
    本目录直接使用根目录编译后的 `@iss-ai/browser-pool`，并内置了 `tsx` 供你直接运行 TypeScript 文件，无需提前编译。

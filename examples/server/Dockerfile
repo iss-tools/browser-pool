@@ -17,7 +17,7 @@ COPY . .
 RUN npm run build
 
 # 核心：强制在 Docker 内拉取防指纹浏览器 camoufox 的独立二进制内核
-RUN npx camoufox fetch
+RUN npx camoufox-js fetch
 
 # 暴露可能开启的 WebSocket CDP 端口
 EXPOSE 3000

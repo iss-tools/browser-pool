@@ -18,7 +18,7 @@ pnpm install
 npx playwright install
 
 # 3. 下载 Camoufox 防指纹专用内核 (如果你要在界面里选 Camoufox)
-npx camoufox fetch
+npx camoufox-js fetch
 ```
 
 ## 🛠️ 本地开发运行

@@ -21,7 +21,7 @@
    npx playwright install
 
    # 下载 Camoufox 防指纹专用内核
-   npx camoufox fetch
+   npx camoufox-js fetch
    ```
 4. **环境变量配置**:
    复制 `.env.example` 到 `.env`，并填写对应的端口和 Redis 密码：
