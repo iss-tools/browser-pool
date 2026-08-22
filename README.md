@@ -1,73 +1,84 @@
-# browser-pool
+# @iss-ai/browser-pool
 
-[English](./README.md) | [简体中文](./README.zh-CN.md)
+🚀 **An Enterprise-Grade, High-Performance Browser Automation & Scraping Pool for Node.js.**
 
-A robust boilerplate for developing npm packages using TypeScript and Rollup.
+Designed for massive scale, `@iss-ai/browser-pool` sits on top of Playwright, offering intelligent worker routing, self-healing architecture, in-memory caching, distributed Redis queues with At-Least-Once delivery, and anti-fingerprinting out of the box.
 
-## Features
+[中文文档 (Chinese Docs)](./README.zh-CN.md)
 
-- **TypeScript** - Strongly typed, based on `tsc` and `@rollup/plugin-typescript`.
-- **Rollup** - Blazing fast bundler for multiple module formats.
-- **Multiple Output Formats** - Supports ESM, CJS, and UMD formats.
-- **Jest** - Fully configured testing framework with `jsdom` testing capabilities.
-- **Babel** - Integration for down-compiling and better browser support.
-- **PostCSS & Less** - Configured for styling needs within your package.
-- **ESLint & Prettier** - Configured for syntax/style checking with Husky and lint-staged pre-commit hooks.
-- **Commitlint** - Enforces Conventional Commits standards on commit messages.
-- **release-it** - Automated version bumping, git tagging, changelog generation, and npm publishing.
+## ✨ Core Features
 
-## Getting Started
+- **Elastic Scaling & Smart Routing**: Dynamically scales workers between `minWorkers` and `maxWorkers`. Includes global QPS rate limiting and queue backpressure.
+- **Fast / Strict Isolation**: Choose between `15ms` hard-isolation (recreating `BrowserContext` per task) or `1ms` fast-isolation (reusing context, clearing cookies only) for ultimate speed.
+- **Distributed Redis Queue**: Built-in support for Redis. Seamlessly scale your scraper across hundreds of machines.
+- **At-Least-Once Delivery**: (Reliable Mode) Utilizes Redis `BRPOPLPUSH` atomic dual-queue ACK mechanisms to ensure no task is ever lost, even during sudden power outages.
+- **Self-Healing & Health Checks**: Automatically detects and slays zombie/crashed Chromium processes, replacing them instantly without dropping tasks.
+- **Graceful Shutdown**: Automatically hooks into `SIGINT`/`SIGTERM` to block new tasks and wait for running workers to finish safely before exiting.
+- **Anti-Fingerprinting**: Native integration with `playwright-extra` and `stealth` plugins to bypass Cloudflare and other WAFs.
+- **In-Memory Asset Caching**: Intercepts and caches static assets (JS, CSS, Fonts, Images) using a built-in LRU cache to drastically reduce bandwidth and speed up page loads.
 
-Make sure to install dependencies first:
-
-```bash
-pnpm install
-```
-
-## Available Scripts
-
-In the project directory, you can run:
-
-- `pnpm dev`: Starts the local Vite playground for real-time component development and UI testing.
-- `pnpm clean`: Cleans the output `lib` directory.
-- `pnpm build`: Builds the package for production using Rollup. The outputs are placed in the `lib` directory.
-- `pnpm test`: Runs Jest tests.
-- `pnpm coveralls`: Runs tests and collects coverage data.
-- `pnpm tsc`: Compiles TypeScript without bundling (useful for type checking).
-- `pnpm lint`: Lints the codebase with ESLint.
-- `pnpm release`: Starts the `release-it` interactive deployment (bumps version, tags, and publishes).
-
-## Development Guidelines
-
-### Commit Convention
-
-This project enforces the [Conventional Commits](https://www.conventionalcommits.org/) specification using `commitlint`.
-When you commit your changes, you must format your commit messages with specific prefixes. For example:
-
-- `feat: add a new component` (New feature)
-- `fix: resolve a bug` (Bug fix)
-- `chore: update dependencies` (Maintenance or config changes)
-- `docs: update readme` (Documentation changes)
-
-If you don't follow this format, your commit will be rejected by the Git `commit-msg` hook.
-
-## Usage
-
-1. Write your component code in the `src` directory.
-2. Run `pnpm dev` to instantly preview your UI components in the browser via the `playground/` directory.
-3. Write component unit tests in the `__tests__/` directory and run them with `pnpm test`.
-4. Run `pnpm build` to compile the library.
-5. The generated files will be inside the `lib` directory, ready to be published.
-
-## Publishing
-
-This project is configured to publish to the official NPM registry. If you use a domestic mirror (like CNPM or Taobao) locally, you must first log in to the official registry:
+## 📦 Installation
 
 ```bash
-npm login --registry=https://registry.npmjs.org/
-pnpm release
+npm install @iss-ai/browser-pool playwright
 ```
 
-## License
+_Optional Dependencies:_
+For Stealth mode and Redis Distributed Queue, you will also need:
 
-[MIT](./LICENSE)
+```bash
+npm install playwright-extra puppeteer-extra-plugin-stealth ioredis
+```
+
+## 🚀 Quick Start
+
+```typescript
+import { BrowserPool } from '@iss-ai/browser-pool';
+
+const pool = new BrowserPool({
+  browserType: 'chromium',
+  maxWorkers: 5,
+  taskTimeoutMs: 30000,
+  autoGracefulShutdown: true, // Safely wait for tasks on Ctrl+C
+});
+
+// Register a scraping action
+pool.registerAction('scrape-title', async (worker, url: string) => {
+  const { page } = worker;
+  await page.goto(url);
+  return await page.title();
+});
+
+// Execute the task
+async function run() {
+  const handler = pool.actionHandlers.get('scrape-title');
+  const title = await pool.execute(worker => handler(worker, 'https://example.com'));
+  console.log('Title:', title);
+}
+
+run();
+```
+
+## 🌐 Distributed Scraping (Redis)
+
+Just pass your Redis URL, and `@iss-ai/browser-pool` automatically upgrades to a distributed architecture.
+Workers across different servers will compete for tasks pushed via `pool.dispatch()`.
+
+```typescript
+const pool = new BrowserPool({
+  maxWorkers: 10,
+  redisUrl: 'redis://127.0.0.1:6379',
+  redisReliableMode: true, // Enables BRPOPLPUSH At-Least-Once delivery
+});
+
+// Dispatch a task to the global Redis cluster (Fire & Forget)
+await pool.dispatch('scrape-title', 'https://example.com');
+```
+
+## 📚 Documentation
+
+For a comprehensive API reference and more than 15 advanced usage examples (including Event Emitters, Pre-warming, Asset Blocking, and Stealth configurations), please refer to the [Full API Documentation](./docs/api/BrowserPool.md).
+
+## 📄 License
+
+MIT

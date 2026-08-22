@@ -1,5 +1,5 @@
 {
-  "name": "browser-pool",
+  "name": "@iss-ai/browser-pool",
   "description": "",
   "version": "0.0.1",
   "author": "",
@@ -37,8 +37,6 @@
   "main": "lib/index.cjs.js",
   "module": "lib/index.esm.js",
   "jsnext:main": "lib/index.esm.js",
-  "browser": "lib/index.umd.js",
-  "unpkg": "lib/index.min.js",
   "exports": {
     ".": {
       "types": "./lib/index.d.ts",

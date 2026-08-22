@@ -24,16 +24,15 @@ export default defineConfig({
       formats: ['es', 'cjs'],
     },
     rollupOptions: {
-      external: ['playwright', 'camoufox-js'],
-      output: {
-        globals: {
-          vue: 'Vue',
-          react: 'React',
-          'react-dom': 'ReactDOM',
-          svelte: 'Svelte',
-          'solid-js': 'Solid',
-        }
-      }
+      external: [
+        'playwright', 
+        'camoufox-js',
+        'ioredis',
+        'playwright-extra',
+        'puppeteer-extra-plugin-stealth',
+        'events'
+      ],
+      output: {}
     }
   }
 });
