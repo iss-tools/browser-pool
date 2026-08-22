@@ -1,7 +1,13 @@
 import { BrowserPool } from '@iss-ai/browser-pool';
 
 export async function startRedisServer() {
-  const redisUrl = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
+  const port = process.env.REDIS_PORT || '6379';
+  const pwd = process.env.REDIS_PASSWORD ? `:${process.env.REDIS_PASSWORD}@` : '';
+  const defaultUrl = `redis://${pwd}127.0.0.1:${port}`;
+  const redisUrl =
+    process.env.REDIS_URL && !process.env.REDIS_URL.includes('${')
+      ? process.env.REDIS_URL
+      : defaultUrl;
   console.log(`[Redis Server] 正在连接 Redis: ${redisUrl}`);
 
   const pool = new BrowserPool({

@@ -6,7 +6,13 @@ import path from 'path';
 // 为了方便本地测试，强制读取 server 示例里的 .env
 require('dotenv').config({ path: path.resolve(__dirname, '../../server/.env') });
 
-const REDIS_URL = process.env.REDIS_URL || 'redis://:your_secure_password_here@127.0.0.1:6379';
+const port = process.env.REDIS_PORT || '6379';
+const pwd = process.env.REDIS_PASSWORD ? `:${process.env.REDIS_PASSWORD}@` : '';
+const defaultUrl = `redis://${pwd}127.0.0.1:${port}`;
+const REDIS_URL =
+  process.env.REDIS_URL && !process.env.REDIS_URL.includes('${')
+    ? process.env.REDIS_URL
+    : defaultUrl;
 const redis = new Redis(REDIS_URL);
 
 async function run() {
