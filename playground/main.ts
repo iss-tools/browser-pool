@@ -18,7 +18,6 @@ async function main() {
     await pool.execute(async worker => {
       const page = worker.page!;
       // const chatService = new ChatGLMService(page);
-
       await page.goto('https://www.baidu.com');
 
       console.log('Waiting 10s before exit...');

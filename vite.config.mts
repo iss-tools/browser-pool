@@ -3,6 +3,9 @@ import dts from 'vite-plugin-dts';
 
 
 export default defineConfig({
+  optimizeDeps: {
+    exclude: ['camoufox-js'],
+  },
   plugins: [
     
     dts({
@@ -18,10 +21,10 @@ export default defineConfig({
       entry: './src/index.ts',
       name: '$utils',
       fileName: (format) => `index.${format === 'es' ? 'esm' : (format === 'cjs' ? 'cjs' : format === 'iife' ? 'min' : format)}.js`,
-      formats: ['es', 'cjs', 'umd', 'iife'],
+      formats: ['es', 'cjs'],
     },
     rollupOptions: {
-      external: [],
+      external: ['playwright', 'camoufox-js'],
       output: {
         globals: {
           vue: 'Vue',
