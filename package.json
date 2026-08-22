@@ -12,13 +12,13 @@
     "umd",
     "cjs"
   ],
-  "homepage": "",
+  "homepage": "https://github.com/iss-tools/browser-pool#readme",
   "repository": {
     "type": "git",
-    "url": ""
+    "url": "git+https://github.com/iss-tools/browser-pool.git"
   },
   "bugs": {
-    "url": ""
+    "url": "https://github.com/iss-tools/browser-pool/issues"
   },
   "private": false,
   "publishConfig": {
