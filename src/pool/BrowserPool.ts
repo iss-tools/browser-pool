@@ -194,16 +194,23 @@ export class BrowserPool extends EventEmitter {
       this.isInitializing = false;
 
       if (this.options.distributedQueueProvider) {
-        this.options.distributedQueueProvider.consume(async job => {
-          const handler = this.actionHandlers.get(job.action);
-          if (handler) {
-            await this.execute(worker => handler(worker, job.payload), job.options).catch(e => {
-              this.emit('task:distributed:error', job, e);
-            });
-          } else {
-            console.warn(`[BrowserPool] No handler registered for action: ${job.action}`);
+        this.options.distributedQueueProvider.consume(
+          async job => {
+            const handler = this.actionHandlers.get(job.action);
+            if (handler) {
+              await this.execute(worker => handler(worker, job.payload), job.options).catch(e => {
+                this.emit('task:distributed:error', job, e);
+              });
+            } else {
+              console.warn(`[BrowserPool] No handler registered for action: ${job.action}`);
+            }
+          },
+          async () => {
+            // 当本地队列堆积的任务少于 maxWorkers 时，才允许从 MQ 拉取新任务，防止单机内存积压
+            const queueLen = await this.queue.length();
+            return queueLen < this.options.maxWorkers;
           }
-        });
+        );
       }
     })();
 
@@ -478,6 +485,10 @@ export class BrowserPool extends EventEmitter {
       item.reject(new Error('Pool destroyed'));
     });
     await this.queue.clear();
+
+    if (this.options.distributedQueueProvider?.close) {
+      await this.options.distributedQueueProvider.close();
+    }
 
     for (const timer of this.workerIdleTimers.values()) {
       clearTimeout(timer);
