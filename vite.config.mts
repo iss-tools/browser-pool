@@ -30,7 +30,9 @@ export default defineConfig({
         'ioredis',
         'playwright-extra',
         'puppeteer-extra-plugin-stealth',
-        'events'
+        'events',
+        'fs',
+        'js-yaml'
       ],
       output: {}
     }
