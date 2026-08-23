@@ -32,7 +32,13 @@ export default defineConfig({
         'puppeteer-extra-plugin-stealth',
         'events',
         'fs',
-        'js-yaml'
+        'js-yaml',
+        'https-proxy-agent',
+        'socks-proxy-agent',
+        'node:https',
+        'node:http',
+        'node:net',
+        'node:tls'
       ],
       output: {}
     }

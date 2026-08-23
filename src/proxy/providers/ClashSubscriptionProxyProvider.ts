@@ -117,6 +117,27 @@ export class ClashSubscriptionProxyProvider implements IProxyProvider {
     if (this.rotator) await this.rotator.reportError(proxyConfig, error);
   }
 
+  async getStatus() {
+    if (!this.rotator) {
+      return { total: 0, alive: 0, dead: 0 };
+    }
+    return this.rotator.getStatus();
+  }
+
+  async getAllNodes() {
+    if (!this.rotator) {
+      return [];
+    }
+    return this.rotator.getAllNodes();
+  }
+
+  async checkIp(proxyConfig: ProxyConfig): Promise<import('../IProxyProvider').ProxyIpInfo | null> {
+    if (!this.rotator) {
+      return null;
+    }
+    return this.rotator.checkIp(proxyConfig);
+  }
+
   close() {
     if (this.refreshTimer) clearInterval(this.refreshTimer);
   }

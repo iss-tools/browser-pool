@@ -1,17 +1,19 @@
-import { IProxyProvider, ProxyConfig } from './IProxyProvider';
-
-export interface ProxyNode extends ProxyConfig {
-  failures: number;
-  lastUsed: number;
-  isDead: boolean;
-}
-
+import {
+  IProxyProvider,
+  ProxyConfig,
+  ProxyPoolStatus,
+  ProxyNodeInfo,
+  ProxyIpInfo,
+} from './IProxyProvider';
+import http from 'node:http';
+import { HttpsProxyAgent } from 'https-proxy-agent';
+import { SocksProxyAgent } from 'socks-proxy-agent';
 /**
  * 一个轻量级的本地内存代理轮询池。
  * 适用于你有一批静态代理 IP (例如几十个住宅 IP)，需要进行健康监控和自动轮询分配的场景。
  */
 export class MemoryProxyRotator implements IProxyProvider {
-  private nodes: ProxyNode[];
+  private nodes: ProxyNodeInfo[];
   private currentIndex = 0;
   private maxFailures: number;
   private stickySessions = new Map<string, ProxyConfig>();
@@ -71,5 +73,110 @@ export class MemoryProxyRotator implements IProxyProvider {
         );
       }
     }
+  }
+
+  getStatus(): ProxyPoolStatus {
+    const total = this.nodes.length;
+    let alive = 0;
+    let dead = 0;
+    for (const node of this.nodes) {
+      if (node.isDead) {
+        dead++;
+      } else {
+        alive++;
+      }
+    }
+    return { total, alive, dead };
+  }
+
+  getAllNodes(): ProxyNodeInfo[] {
+    return this.nodes;
+  }
+
+  async checkIp(proxyConfig: ProxyConfig): Promise<ProxyIpInfo | null> {
+    return new Promise(resolve => {
+      try {
+        let proxyUrl = proxyConfig.server;
+        if (
+          !proxyUrl.startsWith('http://') &&
+          !proxyUrl.startsWith('https://') &&
+          !proxyUrl.startsWith('socks5://') &&
+          !proxyUrl.startsWith('socks4://')
+        ) {
+          proxyUrl = 'http://' + proxyUrl;
+        }
+
+        if (proxyConfig.username && proxyConfig.password) {
+          const urlObj = new URL(proxyUrl);
+          urlObj.username = proxyConfig.username;
+          urlObj.password = proxyConfig.password;
+          proxyUrl = urlObj.toString();
+        }
+
+        const agent = proxyUrl.startsWith('socks')
+          ? new SocksProxyAgent(proxyUrl)
+          : new HttpsProxyAgent(proxyUrl);
+        const startTime = Date.now();
+
+        const req = http.request(
+          'http://ip-api.com/json/',
+          {
+            agent,
+            method: 'GET',
+            timeout: 10000,
+          },
+          res => {
+            let data = '';
+            res.on('data', chunk => {
+              data += chunk;
+            });
+            res.on('end', () => {
+              if (res.statusCode === 200) {
+                try {
+                  const latency = Date.now() - startTime;
+                  const parsed = JSON.parse(data);
+                  if (parsed.status === 'success') {
+                    const ipInfo: ProxyIpInfo = {
+                      ip: parsed.query,
+                      latency,
+                      country: parsed.country,
+                      city: parsed.city,
+                      timezone: parsed.timezone,
+                      isp: parsed.isp,
+                    };
+
+                    const node = this.nodes.find(n => n.server === proxyConfig.server);
+                    if (node) {
+                      node.ipInfo = ipInfo;
+                    }
+
+                    resolve(ipInfo);
+                    return;
+                  }
+                } catch (e) {
+                  console.log(e);
+                  // Ignore parse error
+                }
+              }
+              resolve(null);
+            });
+          }
+        );
+
+        req.on('error', () => {
+          resolve(null);
+        });
+
+        req.on('timeout', () => {
+          req.destroy();
+          resolve(null);
+        });
+
+        req.end();
+      } catch (err) {
+        console.log(err);
+        resolve(null);
+      }
+    });
   }
 }

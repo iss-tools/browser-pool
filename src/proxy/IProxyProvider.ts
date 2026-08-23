@@ -5,6 +5,28 @@ export interface ProxyConfig {
   bypass?: string;
 }
 
+export interface ProxyPoolStatus {
+  total: number;
+  alive: number;
+  dead: number;
+}
+
+export interface ProxyIpInfo {
+  ip: string;
+  latency: number;
+  country?: string;
+  city?: string;
+  timezone?: string;
+  [key: string]: any;
+}
+
+export interface ProxyNodeInfo extends ProxyConfig {
+  isDead: boolean;
+  failures: number;
+  lastUsed: number;
+  ipInfo?: ProxyIpInfo;
+}
+
 export interface IProxyProvider {
   /**
    * 获取一个代理。
@@ -21,4 +43,19 @@ export interface IProxyProvider {
    * 报告代理使用失败（可能触发熔断或切换下一台节点）
    */
   reportError(proxyConfig: ProxyConfig, error: Error): Promise<void>;
+
+  /**
+   * 获取代理池状态概览
+   */
+  getStatus?(): ProxyPoolStatus | Promise<ProxyPoolStatus>;
+
+  /**
+   * 获取代理池中所有节点的状态与详情
+   */
+  getAllNodes?(): ProxyNodeInfo[] | Promise<ProxyNodeInfo[]>;
+
+  /**
+   * 检测代理 IP 是否可用，返回真实 IP 及延迟、归属地等信息
+   */
+  checkIp?(proxyConfig: ProxyConfig): Promise<ProxyIpInfo | null>;
 }
