@@ -344,8 +344,12 @@ export class BrowserPool extends EventEmitter {
       clearTimeout(timer);
       this.workerIdleTimers.delete(oldWorker);
     }
-    await oldWorker.destroy().catch(() => {});
-    this.emit('worker:destroyed', oldWorker);
+    // Do not block worker replacement if destroy() hangs
+    Promise.race([oldWorker.destroy(), new Promise(resolve => setTimeout(resolve, 5000))])
+      .catch(() => {})
+      .finally(() => {
+        this.emit('worker:destroyed', oldWorker);
+      });
 
     if (!this.isDestroyed) {
       await this.createWorker();
