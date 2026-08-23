@@ -54,11 +54,38 @@ export class MemoryProxyRotator implements IProxyProvider {
     return null; // 所有代理均已阵亡
   }
 
+  async getRandomProxy(countryCode?: string): Promise<ProxyConfig | null> {
+    let availableNodes = this.nodes.filter(n => !n.isDead);
+
+    if (countryCode) {
+      const targetCode = countryCode.toUpperCase();
+      availableNodes = availableNodes.filter(
+        n =>
+          n.ipInfo?.countryCode?.toUpperCase() === targetCode ||
+          n.ipInfo?.country?.toUpperCase() === targetCode
+      );
+    }
+
+    if (availableNodes.length === 0) return null;
+
+    const randomIndex = Math.floor(Math.random() * availableNodes.length);
+    const node = availableNodes[randomIndex];
+    node.lastUsed = Date.now();
+    return {
+      server: node.server,
+      username: node.username,
+      password: node.password,
+      bypass: node.bypass,
+    };
+  }
+
   async reportSuccess(proxyConfig: ProxyConfig): Promise<void> {
     const node = this.nodes.find(n => n.server === proxyConfig.server);
     if (node) {
-      // 成功一次就减一，直到 0
       node.failures = Math.max(0, node.failures - 1);
+      if (node.isDead && node.failures < this.maxFailures) {
+        node.isDead = false;
+      }
     }
   }
 
@@ -140,6 +167,7 @@ export class MemoryProxyRotator implements IProxyProvider {
                       ip: parsed.query,
                       latency,
                       country: parsed.country,
+                      countryCode: parsed.countryCode,
                       city: parsed.city,
                       timezone: parsed.timezone,
                       isp: parsed.isp,

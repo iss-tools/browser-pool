@@ -15,6 +15,7 @@ export interface ProxyIpInfo {
   ip: string;
   latency: number;
   country?: string;
+  countryCode?: string;
   city?: string;
   timezone?: string;
   [key: string]: any;
@@ -33,6 +34,12 @@ export interface IProxyProvider {
    * 如果传入 sessionId，底层实现可选择返回一个与该 sessionId 绑定的固定代理（粘性会话）
    */
   getProxy(sessionId?: string): Promise<ProxyConfig | null>;
+
+  /**
+   * 随机获取一个可用的代理。
+   * 可以通过传入国家代码 (如 'US', 'CN') 来进行过滤。
+   */
+  getRandomProxy?(countryCode?: string): Promise<ProxyConfig | null>;
 
   /**
    * 报告代理使用成功（用于底层 Provider 调整健康评分）

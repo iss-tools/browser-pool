@@ -20,7 +20,7 @@ export class ClashSubscriptionProxyProvider implements IProxyProvider {
   private options: ClashSubscriptionOptions;
   private rotator: MemoryProxyRotator | null = null;
   private refreshTimer?: NodeJS.Timeout;
-  private isInitializing = false;
+  private initPromise: Promise<void> | null = null;
 
   constructor(options: ClashSubscriptionOptions) {
     this.options = {
@@ -34,16 +34,19 @@ export class ClashSubscriptionProxyProvider implements IProxyProvider {
    * 初始化并拉取订阅节点。必须在启动时调用（或由内部拦截第一次 getProxy 并自动调用）。
    */
   async init(): Promise<void> {
-    if (this.isInitializing) return;
-    this.isInitializing = true;
+    if (this.initPromise) return this.initPromise;
 
-    await this.fetchAndParse();
+    this.initPromise = (async () => {
+      await this.fetchAndParse();
 
-    if (this.options.refreshIntervalMs && this.options.refreshIntervalMs > 0) {
-      this.refreshTimer = setInterval(() => {
-        this.fetchAndParse().catch(console.error);
-      }, this.options.refreshIntervalMs);
-    }
+      if (this.options.refreshIntervalMs && this.options.refreshIntervalMs > 0) {
+        this.refreshTimer = setInterval(() => {
+          this.fetchAndParse().catch(console.error);
+        }, this.options.refreshIntervalMs);
+      }
+    })();
+
+    return this.initPromise;
   }
 
   private async fetchAndParse(): Promise<void> {
@@ -107,6 +110,14 @@ export class ClashSubscriptionProxyProvider implements IProxyProvider {
     }
     if (!this.rotator) return null;
     return this.rotator.getProxy(sessionId);
+  }
+
+  async getRandomProxy(countryCode?: string): Promise<ProxyConfig | null> {
+    if (!this.rotator) {
+      await this.init();
+    }
+    if (!this.rotator) return null;
+    return this.rotator.getRandomProxy(countryCode);
   }
 
   async reportSuccess(proxyConfig: ProxyConfig): Promise<void> {
