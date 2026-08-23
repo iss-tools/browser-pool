@@ -1,28 +1,29 @@
-import { IProxyProvider, ProxyConfig } from '../IProxyProvider';
+import { IProxyProvider, ProxyConfig, ProxyRotatorOptions } from '../IProxyProvider';
 import { MemoryProxyRotator } from '../MemoryProxyRotator';
+import { EventEmitter } from 'node:events';
+import type { Agent } from 'node:http';
 import fs from 'fs';
 import * as yaml from 'js-yaml';
 
-export interface ClashSubscriptionOptions {
+export interface ClashSubscriptionOptions extends ProxyRotatorOptions {
   /** 订阅链接 URL，或者本地的 yaml 文件路径 */
   urlOrPath: string;
   /** 自动拉取更新的间隔时间 (毫秒)，默认 1 小时 (3600000ms)。如果不需要定期更新可以设为 0。 */
   refreshIntervalMs?: number;
-  /** 发生死代熔断时，最大连续失败次数。默认 3 次。 */
-  maxFailures?: number;
 }
 
 /**
  * 直接解析 Clash 订阅 YAML，将里面的原生 http/socks5 节点提取出来，组成内存代理池。
  * 注意：底层浏览器无法识别 vmess/trojan/ss 等加密协议，提取时会自动将其过滤丢弃！
  */
-export class ClashSubscriptionProxyProvider implements IProxyProvider {
+export class ClashSubscriptionProxyProvider extends EventEmitter implements IProxyProvider {
   private options: ClashSubscriptionOptions;
   private rotator: MemoryProxyRotator | null = null;
   private refreshTimer?: NodeJS.Timeout;
   private initPromise: Promise<void> | null = null;
 
   constructor(options: ClashSubscriptionOptions) {
+    super();
     this.options = {
       refreshIntervalMs: 3600000,
       maxFailures: 3,
@@ -98,7 +99,17 @@ export class ClashSubscriptionProxyProvider implements IProxyProvider {
       );
 
       // 提取完成后更新内存轮询器
-      this.rotator = new MemoryProxyRotator(extractedNodes, this.options.maxFailures);
+      const oldRotator = this.rotator;
+      if (oldRotator) {
+        oldRotator.removeAllListeners();
+        oldRotator.stopHealthCheck();
+      }
+
+      this.rotator = new MemoryProxyRotator(extractedNodes, this.options);
+
+      this.rotator.on('node_dead', node => this.emit('node_dead', node));
+      this.rotator.on('node_revived', node => this.emit('node_revived', node));
+      this.rotator.on('pool_empty', () => this.emit('pool_empty'));
     } catch (error) {
       console.error('[ClashSubscription] 拉取或解析订阅失败:', error);
     }
@@ -149,7 +160,25 @@ export class ClashSubscriptionProxyProvider implements IProxyProvider {
     return this.rotator.checkIp(proxyConfig);
   }
 
+  startHealthCheck(intervalMs?: number): void {
+    if (this.rotator) {
+      this.rotator.startHealthCheck(intervalMs);
+    }
+  }
+
+  stopHealthCheck(): void {
+    if (this.rotator) {
+      this.rotator.stopHealthCheck();
+    }
+  }
+
+  getProxyAgent(proxyConfig: ProxyConfig): Agent | null {
+    if (!this.rotator) return null;
+    return this.rotator.getProxyAgent(proxyConfig);
+  }
+
   close() {
     if (this.refreshTimer) clearInterval(this.refreshTimer);
+    if (this.rotator) this.rotator.stopHealthCheck();
   }
 }

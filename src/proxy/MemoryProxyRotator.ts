@@ -4,23 +4,37 @@ import {
   ProxyPoolStatus,
   ProxyNodeInfo,
   ProxyIpInfo,
+  ProxyRotatorOptions,
 } from './IProxyProvider';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
+import type { Agent } from 'node:http';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
+
 /**
  * 一个轻量级的本地内存代理轮询池。
  * 适用于你有一批静态代理 IP (例如几十个住宅 IP)，需要进行健康监控和自动轮询分配的场景。
  */
-export class MemoryProxyRotator implements IProxyProvider {
+export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
   private nodes: ProxyNodeInfo[];
   private currentIndex = 0;
   private maxFailures: number;
+  private checkUrl: string;
   private stickySessions = new Map<string, ProxyConfig>();
+  private healthCheckTimer?: NodeJS.Timeout;
 
-  constructor(proxies: ProxyConfig[], maxFailures = 3) {
+  constructor(proxies: ProxyConfig[], optionsOrMaxFailures?: number | ProxyRotatorOptions) {
+    super();
     this.nodes = proxies.map(p => ({ ...p, failures: 0, lastUsed: 0, isDead: false }));
-    this.maxFailures = maxFailures;
+
+    if (typeof optionsOrMaxFailures === 'number') {
+      this.maxFailures = optionsOrMaxFailures;
+      this.checkUrl = 'http://ip-api.com/json/';
+    } else {
+      this.maxFailures = optionsOrMaxFailures?.maxFailures || 3;
+      this.checkUrl = optionsOrMaxFailures?.checkUrl || 'http://ip-api.com/json/';
+    }
   }
 
   async getProxy(sessionId?: string): Promise<ProxyConfig | null> {
@@ -85,6 +99,7 @@ export class MemoryProxyRotator implements IProxyProvider {
       node.failures = Math.max(0, node.failures - 1);
       if (node.isDead && node.failures < this.maxFailures) {
         node.isDead = false;
+        this.emit('node_revived', node);
       }
     }
   }
@@ -93,11 +108,15 @@ export class MemoryProxyRotator implements IProxyProvider {
     const node = this.nodes.find(n => n.server === proxyConfig.server);
     if (node) {
       node.failures += 1;
-      if (node.failures >= this.maxFailures) {
+      if (node.failures >= this.maxFailures && !node.isDead) {
         node.isDead = true;
+        this.emit('node_dead', node);
         console.warn(
           `[MemoryProxyRotator] Proxy ${node.server} marked as dead after ${node.failures} consecutive failures. Reason: ${error.message}`
         );
+        if (this.nodes.every(n => n.isDead)) {
+          this.emit('pool_empty');
+        }
       }
     }
   }
@@ -120,33 +139,46 @@ export class MemoryProxyRotator implements IProxyProvider {
     return this.nodes;
   }
 
+  getProxyAgent(proxyConfig: ProxyConfig): Agent | null {
+    try {
+      let proxyUrl = proxyConfig.server;
+      if (
+        !proxyUrl.startsWith('http://') &&
+        !proxyUrl.startsWith('https://') &&
+        !proxyUrl.startsWith('socks5://') &&
+        !proxyUrl.startsWith('socks4://')
+      ) {
+        proxyUrl = 'http://' + proxyUrl;
+      }
+
+      if (proxyConfig.username && proxyConfig.password) {
+        const urlObj = new URL(proxyUrl);
+        urlObj.username = proxyConfig.username;
+        urlObj.password = proxyConfig.password;
+        proxyUrl = urlObj.toString();
+      }
+
+      return proxyUrl.startsWith('socks')
+        ? new SocksProxyAgent(proxyUrl)
+        : new HttpsProxyAgent(proxyUrl);
+    } catch {
+      return null;
+    }
+  }
+
   async checkIp(proxyConfig: ProxyConfig): Promise<ProxyIpInfo | null> {
     return new Promise(resolve => {
       try {
-        let proxyUrl = proxyConfig.server;
-        if (
-          !proxyUrl.startsWith('http://') &&
-          !proxyUrl.startsWith('https://') &&
-          !proxyUrl.startsWith('socks5://') &&
-          !proxyUrl.startsWith('socks4://')
-        ) {
-          proxyUrl = 'http://' + proxyUrl;
+        const agent = this.getProxyAgent(proxyConfig);
+        if (!agent) {
+          resolve(null);
+          return;
         }
 
-        if (proxyConfig.username && proxyConfig.password) {
-          const urlObj = new URL(proxyUrl);
-          urlObj.username = proxyConfig.username;
-          urlObj.password = proxyConfig.password;
-          proxyUrl = urlObj.toString();
-        }
-
-        const agent = proxyUrl.startsWith('socks')
-          ? new SocksProxyAgent(proxyUrl)
-          : new HttpsProxyAgent(proxyUrl);
         const startTime = Date.now();
 
         const req = http.request(
-          'http://ip-api.com/json/',
+          this.checkUrl,
           {
             agent,
             method: 'GET',
@@ -158,9 +190,10 @@ export class MemoryProxyRotator implements IProxyProvider {
               data += chunk;
             });
             res.on('end', () => {
-              if (res.statusCode === 200) {
+              if (res.statusCode === 200 || res.statusCode === 204) {
+                const latency = Date.now() - startTime;
+
                 try {
-                  const latency = Date.now() - startTime;
                   const parsed = JSON.parse(data);
                   if (parsed.status === 'success') {
                     const ipInfo: ProxyIpInfo = {
@@ -183,7 +216,13 @@ export class MemoryProxyRotator implements IProxyProvider {
                   }
                 } catch (e) {
                   console.log(e);
-                  // Ignore parse error
+                  // If it's a custom URL that doesn't return ip-api json format, just return latency
+                  const ipInfo: ProxyIpInfo = {
+                    ip: 'unknown',
+                    latency,
+                  };
+                  resolve(ipInfo);
+                  return;
                 }
               }
               resolve(null);
@@ -206,5 +245,28 @@ export class MemoryProxyRotator implements IProxyProvider {
         resolve(null);
       }
     });
+  }
+
+  startHealthCheck(intervalMs = 60000): void {
+    if (this.healthCheckTimer) return;
+    this.healthCheckTimer = setInterval(async () => {
+      await Promise.all(
+        this.nodes.map(async node => {
+          const info = await this.checkIp(node);
+          if (info) {
+            await this.reportSuccess(node);
+          } else {
+            await this.reportError(node, new Error('Health check timeout or failed'));
+          }
+        })
+      );
+    }, intervalMs);
+  }
+
+  stopHealthCheck(): void {
+    if (this.healthCheckTimer) {
+      clearInterval(this.healthCheckTimer);
+      this.healthCheckTimer = undefined;
+    }
   }
 }

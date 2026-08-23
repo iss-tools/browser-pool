@@ -1,8 +1,21 @@
+import type { Agent } from 'node:http';
+
 export interface ProxyConfig {
   server: string;
   username?: string;
   password?: string;
   bypass?: string;
+}
+
+export interface ProxyRotatorOptions {
+  /**
+   * 发生死代熔断时，最大连续失败次数。默认 3 次。
+   */
+  maxFailures?: number;
+  /**
+   * 自定义探活检测的 URL。默认 "http://ip-api.com/json/"
+   */
+  checkUrl?: string;
 }
 
 export interface ProxyPoolStatus {
@@ -29,6 +42,12 @@ export interface ProxyNodeInfo extends ProxyConfig {
 }
 
 export interface IProxyProvider {
+  /**
+   * 监听事件 (node_dead, node_revived, pool_empty)
+   */
+  on(event: string | symbol, listener: (...args: any[]) => void): this;
+  emit(event: string | symbol, ...args: any[]): boolean;
+
   /**
    * 获取一个代理。
    * 如果传入 sessionId，底层实现可选择返回一个与该 sessionId 绑定的固定代理（粘性会话）
@@ -65,4 +84,20 @@ export interface IProxyProvider {
    * 检测代理 IP 是否可用，返回真实 IP 及延迟、归属地等信息
    */
   checkIp?(proxyConfig: ProxyConfig): Promise<ProxyIpInfo | null>;
+
+  /**
+   * 开启后台自动探活
+   * @param intervalMs 探活间隔（毫秒）
+   */
+  startHealthCheck?(intervalMs?: number): void;
+
+  /**
+   * 停止后台自动探活
+   */
+  stopHealthCheck?(): void;
+
+  /**
+   * 获取原生 Node.js 的代理 Agent (HttpsProxyAgent 或 SocksProxyAgent)
+   */
+  getProxyAgent?(proxyConfig: ProxyConfig): Agent | null;
 }

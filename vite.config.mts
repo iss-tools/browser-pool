@@ -38,7 +38,8 @@ export default defineConfig({
         'node:https',
         'node:http',
         'node:net',
-        'node:tls'
+        'node:tls',
+        'node:events'
       ],
       output: {}
     }
