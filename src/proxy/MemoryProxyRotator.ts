@@ -41,10 +41,10 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
       this.checkTimeoutMs = optionsOrMaxFailures?.checkTimeoutMs || 10000;
       this.healthCheckIntervalMs = optionsOrMaxFailures?.healthCheckIntervalMs;
       this.healthCheckConcurrency = optionsOrMaxFailures?.healthCheckConcurrency;
-    }
 
-    if (this.healthCheckIntervalMs && this.healthCheckIntervalMs > 0) {
-      this.startHealthCheck(this.healthCheckIntervalMs);
+      if (optionsOrMaxFailures?.enableHealthCheck) {
+        this.startHealthCheck(this.healthCheckIntervalMs);
+      }
     }
   }
 

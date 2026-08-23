@@ -21,7 +21,11 @@ export interface ProxyRotatorOptions {
    */
   checkTimeoutMs?: number;
   /**
-   * 自动探测的间隔时间（毫秒）。如果不传或传 0，则不会自动开启后台探活。
+   * 是否在初始化时自动开启后台探活。默认 false。
+   */
+  enableHealthCheck?: boolean;
+  /**
+   * 自动探测的间隔时间（毫秒）。当 enableHealthCheck 为 true 时生效，默认 300000 毫秒 (5 分钟)。
    */
   healthCheckIntervalMs?: number;
   /**

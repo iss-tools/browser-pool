@@ -33,7 +33,8 @@ const memoryRotator = new MemoryProxyRotator(staticProxies, {
   maxFailures: 3,
   checkUrl: 'http://ip-api.com/json/', // 轻量级探测接口
   checkTimeoutMs: 10000, // 探测超时时间（默认10秒）
-  healthCheckIntervalMs: 60000, // 配置此参数后，构造时会自动在后台开启探活
+  enableHealthCheck: true, // 明确参数控制：是否开启后台自动探活（默认 false）
+  healthCheckIntervalMs: 60000, // 探活时间间隔
   healthCheckConcurrency: 10, // 探活并发数（防止代理池过大时耗尽本地端口或被目标站屏蔽）
 });
 
@@ -70,7 +71,8 @@ const clashProvider = new ClashSubscriptionProxyProvider({
   refreshIntervalMs: 3600000, // 自动拉取更新的间隔时间（毫秒），设为 0 关闭
   maxFailures: 3, // 最大连续失败次数
   checkUrl: 'http://ip-api.com/json/',
-  healthCheckIntervalMs: 60000, // 开启订阅节点更新后的自动探活
+  enableHealthCheck: true, // 明确开启自动探活（默认 false）
+  healthCheckIntervalMs: 60000,
   healthCheckConcurrency: 10,
 });
 
