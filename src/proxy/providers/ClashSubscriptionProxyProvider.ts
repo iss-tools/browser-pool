@@ -172,6 +172,12 @@ export class ClashSubscriptionProxyProvider extends EventEmitter implements IPro
     }
   }
 
+  async checkAll(): Promise<void> {
+    if (this.rotator) {
+      await this.rotator.checkAll();
+    }
+  }
+
   getProxyAgent(proxyConfig: ProxyConfig): Agent | null {
     if (!this.rotator) return null;
     return this.rotator.getProxyAgent(proxyConfig);

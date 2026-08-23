@@ -16,6 +16,18 @@ export interface ProxyRotatorOptions {
    * 自定义探活检测的 URL。默认 "http://ip-api.com/json/"
    */
   checkUrl?: string;
+  /**
+   * 探测超时时间（毫秒）。默认 10000 毫秒。
+   */
+  checkTimeoutMs?: number;
+  /**
+   * 自动探测的间隔时间（毫秒）。如果不传或传 0，则不会自动开启后台探活。
+   */
+  healthCheckIntervalMs?: number;
+  /**
+   * 后台探活时的并发数量。默认无限制（并发数量 = 节点数量），代理池过大时建议配置为 10-50。
+   */
+  healthCheckConcurrency?: number;
 }
 
 export interface ProxyPoolStatus {
@@ -95,6 +107,11 @@ export interface IProxyProvider {
    * 停止后台自动探活
    */
   stopHealthCheck?(): void;
+
+  /**
+   * 手动触发一次全代理池的健康检测
+   */
+  checkAll?(): Promise<void>;
 
   /**
    * 获取原生 Node.js 的代理 Agent (HttpsProxyAgent 或 SocksProxyAgent)

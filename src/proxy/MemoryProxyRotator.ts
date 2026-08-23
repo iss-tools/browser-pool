@@ -21,6 +21,9 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
   private currentIndex = 0;
   private maxFailures: number;
   private checkUrl: string;
+  private checkTimeoutMs: number;
+  private healthCheckIntervalMs?: number;
+  private healthCheckConcurrency?: number;
   private stickySessions = new Map<string, ProxyConfig>();
   private healthCheckTimer?: NodeJS.Timeout;
 
@@ -31,9 +34,17 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
     if (typeof optionsOrMaxFailures === 'number') {
       this.maxFailures = optionsOrMaxFailures;
       this.checkUrl = 'http://ip-api.com/json/';
+      this.checkTimeoutMs = 10000;
     } else {
       this.maxFailures = optionsOrMaxFailures?.maxFailures || 3;
       this.checkUrl = optionsOrMaxFailures?.checkUrl || 'http://ip-api.com/json/';
+      this.checkTimeoutMs = optionsOrMaxFailures?.checkTimeoutMs || 10000;
+      this.healthCheckIntervalMs = optionsOrMaxFailures?.healthCheckIntervalMs;
+      this.healthCheckConcurrency = optionsOrMaxFailures?.healthCheckConcurrency;
+    }
+
+    if (this.healthCheckIntervalMs && this.healthCheckIntervalMs > 0) {
+      this.startHealthCheck(this.healthCheckIntervalMs);
     }
   }
 
@@ -182,7 +193,7 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
           {
             agent,
             method: 'GET',
-            timeout: 10000,
+            timeout: this.checkTimeoutMs,
           },
           res => {
             let data = '';
@@ -247,19 +258,32 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
     });
   }
 
-  startHealthCheck(intervalMs = 60000): void {
-    if (this.healthCheckTimer) return;
-    this.healthCheckTimer = setInterval(async () => {
-      await Promise.all(
-        this.nodes.map(async node => {
+  async checkAll(): Promise<void> {
+    let index = 0;
+    const nodes = this.nodes;
+    const concurrency = this.healthCheckConcurrency || nodes.length;
+
+    const workers = Array(Math.min(concurrency, nodes.length))
+      .fill(0)
+      .map(async () => {
+        while (index < nodes.length) {
+          const node = nodes[index++];
           const info = await this.checkIp(node);
           if (info) {
             await this.reportSuccess(node);
           } else {
             await this.reportError(node, new Error('Health check timeout or failed'));
           }
-        })
-      );
+        }
+      });
+
+    await Promise.all(workers);
+  }
+
+  startHealthCheck(intervalMs = this.healthCheckIntervalMs || 300000): void {
+    if (this.healthCheckTimer) return;
+    this.healthCheckTimer = setInterval(async () => {
+      await this.checkAll();
     }, intervalMs);
   }
 

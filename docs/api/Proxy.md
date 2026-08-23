@@ -28,10 +28,13 @@ const staticProxies = [
   { server: 'socks5://user:pass@1.2.3.4:1080' },
 ];
 
-// 初始化代理池，设置最大连续失败次数为 3，并自定义探活 URL
+// 初始化代理池，通过参数配置自动探活和并发限制
 const memoryRotator = new MemoryProxyRotator(staticProxies, {
   maxFailures: 3,
-  checkUrl: 'http://ip-api.com/json/', // 也可使用轻量级的探测接口
+  checkUrl: 'http://ip-api.com/json/', // 轻量级探测接口
+  checkTimeoutMs: 10000, // 探测超时时间（默认10秒）
+  healthCheckIntervalMs: 60000, // 配置此参数后，构造时会自动在后台开启探活
+  healthCheckConcurrency: 10, // 探活并发数（防止代理池过大时耗尽本地端口或被目标站屏蔽）
 });
 
 // 监听代理池事件
@@ -39,8 +42,8 @@ memoryRotator.on('node_dead', node => console.log(`代理节点挂了: ${node.se
 memoryRotator.on('node_revived', node => console.log(`代理节点复活: ${node.server}`));
 memoryRotator.on('pool_empty', () => console.error('紧急！所有代理均已阵亡！'));
 
-// 开启后台自动探活（每隔 60 秒检查所有节点状态）
-memoryRotator.startHealthCheck(60000);
+// 如果没有在配置里传入 healthCheckIntervalMs，也可以手动开启后台探活
+// memoryRotator.startHealthCheck(60000);
 
 // 随机获取一个位于美国的可用 IP
 const usProxy = await memoryRotator.getRandomProxy('US');
@@ -67,6 +70,8 @@ const clashProvider = new ClashSubscriptionProxyProvider({
   refreshIntervalMs: 3600000, // 自动拉取更新的间隔时间（毫秒），设为 0 关闭
   maxFailures: 3, // 最大连续失败次数
   checkUrl: 'http://ip-api.com/json/',
+  healthCheckIntervalMs: 60000, // 开启订阅节点更新后的自动探活
+  healthCheckConcurrency: 10,
 });
 
 clashProvider.on('node_dead', node => console.warn('订阅源某节点失效:', node.server));
@@ -74,8 +79,8 @@ clashProvider.on('node_dead', node => console.warn('订阅源某节点失效:', 
 // 必须先 init() 初始化以拉取并解析节点
 await clashProvider.init();
 
-// 开启针对最新订阅节点的后台自动探活
-clashProvider.startHealthCheck(60000);
+// 如果已经在配置里传入了 healthCheckIntervalMs，底层节点加载完成后会自动开始探活
+// clashProvider.startHealthCheck(60000);
 
 // 获取所有拉取下来的原生 Http/Socks5 节点状态
 const allNodes = await clashProvider.getAllNodes();
@@ -113,10 +118,13 @@ const proxy = await clashProvider.getRandomProxy();
   即时检测代理的 IP，返回真实 IP 地址、连接延迟以及地理位置信息。
 
 - `startHealthCheck(intervalMs?: number): void`
-  开启后台自动探活。底层会在后台并发测活，自动发出事件通知并修改节点生死标记。
+  开启后台自动探活。底层会在后台并发测活，自动发出事件通知并修改节点生死标记。默认探活间隔为 5 分钟 (300000 毫秒)。
 
 - `stopHealthCheck(): void`
   停止后台自动探活定时器。
+
+- `checkAll(): Promise<void>`
+  手动触发一次全代理池的健康检测（会阻塞等待所有节点测活完毕）。
 
 - `getProxyAgent(proxyConfig: ProxyConfig): Agent | null`
   为给定的代理配置直接生成对应的 Node 原生网络 Agent，方便独立网络请求时直接传参使用。
