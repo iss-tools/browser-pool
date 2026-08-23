@@ -8,6 +8,7 @@ import {
 } from './IProxyProvider';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
+import https from 'node:https';
 import type { Agent } from 'node:http';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
@@ -50,7 +51,15 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
 
   async getProxy(sessionId?: string): Promise<ProxyConfig | null> {
     if (sessionId && this.stickySessions.has(sessionId)) {
-      return this.stickySessions.get(sessionId)!;
+      const cached = this.stickySessions.get(sessionId)!;
+      // 验证缓存的节点是否还存活
+      const node = this.nodes.find(n => n.server === cached.server);
+      if (node && !node.isDead) {
+        node.lastUsed = Date.now();
+        return cached;
+      }
+      // 如果节点已死或不存在，则删除缓存并重新分配
+      this.stickySessions.delete(sessionId);
     }
 
     if (this.nodes.length === 0) return null;
@@ -107,10 +116,12 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
   async reportSuccess(proxyConfig: ProxyConfig): Promise<void> {
     const node = this.nodes.find(n => n.server === proxyConfig.server);
     if (node) {
-      node.failures = Math.max(0, node.failures - 1);
-      if (node.isDead && node.failures < this.maxFailures) {
+      if (node.isDead) {
+        node.failures = 0; // 完全重置失败次数，避免刚复活一失败又马上死亡
         node.isDead = false;
         this.emit('node_revived', node);
+      } else {
+        node.failures = Math.max(0, node.failures - 1);
       }
     }
   }
@@ -188,7 +199,9 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
 
         const startTime = Date.now();
 
-        const req = http.request(
+        const requestFn = this.checkUrl.startsWith('https:') ? https.request : http.request;
+
+        const req = requestFn(
           this.checkUrl,
           {
             agent,
@@ -206,7 +219,7 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
 
                 try {
                   const parsed = JSON.parse(data);
-                  if (parsed.status === 'success') {
+                  if (parsed && parsed.status === 'success') {
                     const ipInfo: ProxyIpInfo = {
                       ip: parsed.query,
                       latency,
@@ -226,15 +239,23 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
                     return;
                   }
                 } catch (e) {
+                  // Not valid JSON, will fallback below
                   console.log(e);
-                  // If it's a custom URL that doesn't return ip-api json format, just return latency
-                  const ipInfo: ProxyIpInfo = {
-                    ip: 'unknown',
-                    latency,
-                  };
-                  resolve(ipInfo);
-                  return;
                 }
+
+                // Fallback for custom checkUrl that returns non-JSON or other JSON formats
+                const ipInfo: ProxyIpInfo = {
+                  ip: 'unknown',
+                  latency,
+                };
+
+                const node = this.nodes.find(n => n.server === proxyConfig.server);
+                if (node) {
+                  node.ipInfo = ipInfo;
+                }
+
+                resolve(ipInfo);
+                return;
               }
               resolve(null);
             });
