@@ -1,6 +1,5 @@
 import { Browser, BrowserContext, LaunchOptions, BrowserContextOptions } from 'playwright';
-import { EventEmitter } from 'events';
-import type { RedisOptions } from 'ioredis';
+import { EventEmitter } from 'node:events';
 import { Worker } from './Worker';
 import {
   IQueueProvider,
@@ -10,7 +9,11 @@ import {
   IDistributedQueueProvider,
   ActionHandler,
 } from './Queue';
-import { RedisQueueProvider, RedisReclaimOptions } from './RedisQueueProvider';
+import {
+  RedisQueueProvider,
+  RedisReclaimOptions,
+  RedisConnectionOptions,
+} from './RedisQueueProvider';
 
 export interface BrowserPoolOptions {
   /** Number of concurrent workers (pages) */
@@ -56,7 +59,7 @@ export interface BrowserPoolOptions {
    */
   redisUrl?: string;
   /** Built-in Redis queue provider extra options (maps to ioredis RedisOptions). */
-  redisOptions?: RedisOptions;
+  redisOptions?: RedisConnectionOptions;
   /**
    * 是否开启 Redis 队列的可靠模式 (At-Least-Once Delivery)。
    * 如果设为 true，引擎将使用双队列和 ACK 机制确保哪怕断电宕机也不丢任务。
@@ -80,10 +83,40 @@ export interface ExecuteOptions {
   retries?: number;
   retryDelayMs?: number;
   priority?: number;
+  /** 单个任务的执行超时时间（毫秒），覆盖池级 taskTimeoutMs */
+  timeoutMs?: number;
   /** 单个任务独立的代理配置 */
   proxy?: { server: string; username?: string; password?: string; bypass?: string };
   /** 单个任务独立的 Cookie/状态 */
   storageState?: string | { cookies: any[]; origins: any[] };
+  /** 单个任务独立的 BrowserContextOptions 覆盖（非 userDataDir 模式生效） */
+  contextOptions?: BrowserContextOptions;
+}
+
+export interface FetchPageOptions extends ExecuteOptions {
+  /** page.goto 等待条件 (默认: 'domcontentloaded') */
+  waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | 'commit';
+  /** 导航与选择器等待超时时间，毫秒 (默认沿用 taskTimeoutMs) */
+  timeoutMs?: number;
+  /** 附加到页面请求的自定义 HTTP 请求头 */
+  headers?: Record<string, string>;
+  /** 导航完成后可选等待的 CSS 选择器 */
+  waitForSelector?: string;
+  /** 导航/选择器完成后的额外等待时间（毫秒） */
+  waitAfterLoadMs?: number;
+  /** 外部取消信号 */
+  signal?: AbortSignal;
+  /** 覆盖当前请求的 User-Agent（非 userDataDir 模式生效） */
+  userAgent?: string;
+  /** 响应体读取模式：'html' 返回渲染后的 page.content()（默认），'text' 返回原始响应体 response.text() */
+  responseType?: 'html' | 'text';
+}
+
+export interface FetchPageResult {
+  status: number;
+  url: string;
+  headers: Record<string, string>;
+  body: string;
 }
 
 export class BrowserPool extends EventEmitter {
@@ -92,7 +125,9 @@ export class BrowserPool extends EventEmitter {
   private options: Required<BrowserPoolOptions>;
   private workers: Worker[] = [];
   private idleWorkers: Worker[] = [];
+  private spawningWorkers = 0;
   private workerIdleTimers = new Map<Worker, NodeJS.Timeout>();
+  private retryTimers = new Set<NodeJS.Timeout>();
 
   private queue: IQueueProvider<any>;
 
@@ -101,6 +136,7 @@ export class BrowserPool extends EventEmitter {
   private isDestroyed = false;
   private isShuttingDown = false;
   private healthCheckTimer: NodeJS.Timeout | null = null;
+  private shutdownHandler: (() => Promise<void>) | null = null;
 
   private actionHandlers = new Map<string, ActionHandler<any, any>>();
   private isProcessingQueue = false;
@@ -161,15 +197,15 @@ export class BrowserPool extends EventEmitter {
         typeof this.options.autoGracefulShutdown === 'number'
           ? this.options.autoGracefulShutdown
           : 10000;
-      const shutdownHandler = async () => {
-        console.log(
+      this.shutdownHandler = async () => {
+        console.warn(
           `\n[BrowserPool] Received exit signal. Gracefully shutting down (Timeout: ${timeoutMs}ms)...`
         );
         await this.destroy({ gracefulTimeoutMs: timeoutMs });
         process.exit(0);
       };
-      process.once('SIGINT', shutdownHandler);
-      process.once('SIGTERM', shutdownHandler);
+      process.once('SIGINT', this.shutdownHandler);
+      process.once('SIGTERM', this.shutdownHandler);
     }
 
     this.startHealthCheck();
@@ -180,19 +216,23 @@ export class BrowserPool extends EventEmitter {
       if (this.isDestroyed) return;
       for (const worker of [...this.idleWorkers]) {
         if (!worker.page || worker.page.isClosed()) continue;
+        let probeTimer: NodeJS.Timeout | undefined;
         try {
           const probePromise = worker.page.evaluate('1');
-          const timeoutPromise = new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('timeout')), 3000)
-          );
+          const timeoutPromise = new Promise((_, reject) => {
+            probeTimer = setTimeout(() => reject(new Error('timeout')), 3000);
+            probeTimer.unref?.();
+          });
           await Promise.race([probePromise, timeoutPromise]);
-        } catch (e) {
-          console.log(e);
+        } catch {
           this.emit('worker:zombie', worker);
           await this.replaceWorker(worker);
+        } finally {
+          if (probeTimer) clearTimeout(probeTimer);
         }
       }
     }, this.options.healthCheckIntervalMs);
+    this.healthCheckTimer.unref?.();
   }
 
   /**
@@ -204,68 +244,92 @@ export class BrowserPool extends EventEmitter {
 
     this.isInitializing = true;
     this.initPromise = (async () => {
-      const type = this.options.browserType;
-      let engine: any;
+      try {
+        const type = this.options.browserType;
+        let engine: any;
 
-      if (type === 'camoufox') {
-        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-        // @ts-ignore
-        engine = await import('camoufox-js');
-      } else {
-        const pw = await import('playwright');
-        if (this.options.stealth && type === 'chromium') {
-          const { chromium } = await import('playwright-extra');
-          const stealth = await import('puppeteer-extra-plugin-stealth');
-          chromium.use(stealth.default());
-          engine = chromium;
-        } else {
-          engine = pw[type] || pw.chromium;
-        }
-      }
-
-      if (this.options.userDataDir) {
         if (type === 'camoufox') {
-          this.browserContext = await engine.Camoufox({
-            ...this.options.launchOptions,
-            profile: this.options.userDataDir,
-          });
+          try {
+            // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+            // @ts-ignore
+            engine = await import('camoufox-js');
+          } catch (err) {
+            throw new Error(
+              `camoufox-js is required when browserType is 'camoufox'. Install it with: npm install camoufox-js (${
+                err instanceof Error ? err.message : String(err)
+              })`,
+              { cause: err }
+            );
+          }
         } else {
-          this.browserContext = await engine.launchPersistentContext(
-            this.options.userDataDir,
-            this.options.launchOptions
+          const pw = await import('playwright');
+          if (this.options.stealth && type === 'chromium') {
+            try {
+              const { chromium } = await import('playwright-extra');
+              const stealth = await import('puppeteer-extra-plugin-stealth');
+              chromium.use(stealth.default());
+              engine = chromium;
+            } catch (err) {
+              throw new Error(
+                `playwright-extra and puppeteer-extra-plugin-stealth are required when stealth is true. Install them with: npm install playwright-extra puppeteer-extra-plugin-stealth (${
+                  err instanceof Error ? err.message : String(err)
+                })`,
+                { cause: err }
+              );
+            }
+          } else {
+            engine = pw[type] || pw.chromium;
+          }
+        }
+
+        if (this.options.userDataDir) {
+          if (type === 'camoufox') {
+            this.browserContext = await engine.Camoufox({
+              ...this.options.launchOptions,
+              profile: this.options.userDataDir,
+            });
+          } else {
+            this.browserContext = await engine.launchPersistentContext(
+              this.options.userDataDir,
+              this.options.launchOptions
+            );
+          }
+        } else {
+          if (type === 'camoufox') {
+            this.browser = await engine.Camoufox(this.options.launchOptions);
+          } else {
+            this.browser = await engine.launch(this.options.launchOptions);
+          }
+        }
+
+        for (let i = 0; i < this.options.minWorkers; i++) {
+          await this.createWorker();
+        }
+        this.isInitializing = false;
+
+        if (this.options.distributedQueueProvider) {
+          this.options.distributedQueueProvider.consume(
+            async job => {
+              const handler = this.actionHandlers.get(job.action);
+              if (handler) {
+                await this.execute(worker => handler(worker, job.payload), job.options).catch(e => {
+                  this.emit('task:distributed:error', job, e);
+                });
+              } else {
+                console.warn(`[BrowserPool] No handler registered for action: ${job.action}`);
+              }
+            },
+            async () => {
+              // 当本地队列堆积的任务少于 maxWorkers 时，才允许从 MQ 拉取新任务，防止单机内存积压
+              const queueLen = await this.queue.length();
+              return queueLen < this.options.maxWorkers;
+            }
           );
         }
-      } else {
-        if (type === 'camoufox') {
-          this.browser = await engine.Camoufox(this.options.launchOptions);
-        } else {
-          this.browser = await engine.launch(this.options.launchOptions);
-        }
-      }
-
-      for (let i = 0; i < this.options.minWorkers; i++) {
-        await this.createWorker();
-      }
-      this.isInitializing = false;
-
-      if (this.options.distributedQueueProvider) {
-        this.options.distributedQueueProvider.consume(
-          async job => {
-            const handler = this.actionHandlers.get(job.action);
-            if (handler) {
-              await this.execute(worker => handler(worker, job.payload), job.options).catch(e => {
-                this.emit('task:distributed:error', job, e);
-              });
-            } else {
-              console.warn(`[BrowserPool] No handler registered for action: ${job.action}`);
-            }
-          },
-          async () => {
-            // 当本地队列堆积的任务少于 maxWorkers 时，才允许从 MQ 拉取新任务，防止单机内存积压
-            const queueLen = await this.queue.length();
-            return queueLen < this.options.maxWorkers;
-          }
-        );
+      } catch (err) {
+        this.isInitializing = false;
+        this.initPromise = null;
+        throw err;
       }
     })();
 
@@ -273,27 +337,39 @@ export class BrowserPool extends EventEmitter {
   }
 
   private async createWorker() {
-    if (!this.browser && !this.browserContext) return;
+    if (this.isDestroyed || (!this.browser && !this.browserContext)) return;
+    if (this.workers.length + this.spawningWorkers >= this.options.maxWorkers) return;
 
-    const worker = this.browserContext
-      ? new Worker(this.browserContext, true)
-      : new Worker(this.browser!);
+    this.spawningWorkers += 1;
+    try {
+      const worker = this.browserContext
+        ? new Worker(this.browserContext, true)
+        : new Worker(this.browser!);
 
-    let contextOptions: BrowserContextOptions | undefined;
-    if (this.options.getContextOptions && !this.options.userDataDir) {
-      contextOptions = await this.options.getContextOptions();
+      let contextOptions: BrowserContextOptions | undefined;
+      if (this.options.getContextOptions && !this.options.userDataDir) {
+        contextOptions = await this.options.getContextOptions();
+      }
+
+      await worker.init(
+        this.options.storageState,
+        contextOptions,
+        this.options.blockAssets,
+        this.options.cacheAssets,
+        this.options.strictIsolation
+      );
+
+      if (this.isDestroyed) {
+        await worker.destroy().catch(() => {});
+        return;
+      }
+
+      this.workers.push(worker);
+      this.emit('worker:created', worker);
+      this.markWorkerIdle(worker);
+    } finally {
+      this.spawningWorkers -= 1;
     }
-
-    await worker.init(
-      this.options.storageState,
-      contextOptions,
-      this.options.blockAssets,
-      this.options.cacheAssets,
-      this.options.strictIsolation
-    );
-    this.workers.push(worker);
-    this.emit('worker:created', worker);
-    this.markWorkerIdle(worker);
   }
 
   private markWorkerIdle(worker: Worker) {
@@ -310,6 +386,7 @@ export class BrowserPool extends EventEmitter {
         }
         this.workerIdleTimers.delete(worker);
       }, this.options.idleTimeoutMs);
+      timer.unref?.();
       this.workerIdleTimers.set(worker, timer);
     }
     this.processQueue();
@@ -331,7 +408,10 @@ export class BrowserPool extends EventEmitter {
   private checkWarmup(forceSpawn = false) {
     if (this.isDestroyed || this.isInitializing) return;
     const preWarmBuffer = Math.max(this.options.preWarmBuffer || 0, forceSpawn ? 1 : 0);
-    if (this.idleWorkers.length < preWarmBuffer && this.workers.length < this.options.maxWorkers) {
+    if (
+      this.idleWorkers.length + this.spawningWorkers < preWarmBuffer &&
+      this.workers.length + this.spawningWorkers < this.options.maxWorkers
+    ) {
       this.createWorker().catch(console.error);
     }
   }
@@ -345,9 +425,17 @@ export class BrowserPool extends EventEmitter {
       this.workerIdleTimers.delete(oldWorker);
     }
     // Do not block worker replacement if destroy() hangs
-    Promise.race([oldWorker.destroy(), new Promise(resolve => setTimeout(resolve, 5000))])
+    let destroyGuardTimer: NodeJS.Timeout | undefined;
+    Promise.race([
+      oldWorker.destroy(),
+      new Promise(resolve => {
+        destroyGuardTimer = setTimeout(resolve, 5000);
+        destroyGuardTimer.unref?.();
+      }),
+    ])
       .catch(() => {})
       .finally(() => {
+        if (destroyGuardTimer) clearTimeout(destroyGuardTimer);
         this.emit('worker:destroyed', oldWorker);
       });
 
@@ -375,16 +463,119 @@ export class BrowserPool extends EventEmitter {
     }
   }
 
+  /**
+   * High-level convenience method to fetch a URL through the browser pool
+   * (supporting anti-fingerprint engines like Camoufox / Stealth Chromium).
+   */
+  async fetchPage(url: string, options: FetchPageOptions = {}): Promise<FetchPageResult> {
+    if (options.signal?.aborted) {
+      const err = new Error('The operation was aborted.');
+      err.name = 'AbortError';
+      throw err;
+    }
+
+    const {
+      waitUntil = 'domcontentloaded',
+      timeoutMs = this.options.taskTimeoutMs,
+      headers,
+      waitForSelector,
+      waitAfterLoadMs,
+      signal,
+      userAgent,
+      responseType = 'html',
+      contextOptions,
+      ...executeOptions
+    } = options;
+
+    const mergedContextOptions: BrowserContextOptions | undefined =
+      userAgent || contextOptions
+        ? { ...contextOptions, ...(userAgent ? { userAgent } : {}) }
+        : undefined;
+
+    return this.execute<FetchPageResult>(
+      async worker => {
+        const page = worker.page;
+        if (!page) {
+          throw new Error('Worker page is not initialized');
+        }
+
+        let abortHandler: (() => void) | undefined;
+        const abortPromise = signal
+          ? new Promise<never>((_, reject) => {
+              const onAbort = () => {
+                const err = new Error('The operation was aborted.');
+                err.name = 'AbortError';
+                page.close().catch(() => {});
+                reject(err);
+              };
+              if (signal.aborted) {
+                onAbort();
+                return;
+              }
+              abortHandler = onAbort;
+              signal.addEventListener('abort', onAbort, { once: true });
+            })
+          : null;
+
+        const run = async (): Promise<FetchPageResult> => {
+          if (headers && Object.keys(headers).length > 0) {
+            await page.setExtraHTTPHeaders(headers);
+          }
+
+          const response = await page.goto(url, {
+            waitUntil,
+            timeout: timeoutMs,
+          });
+
+          if (waitForSelector) {
+            await page.waitForSelector(waitForSelector, { timeout: timeoutMs });
+          }
+
+          if (waitAfterLoadMs && waitAfterLoadMs > 0) {
+            await new Promise(resolve => setTimeout(resolve, waitAfterLoadMs));
+          }
+
+          const status = response ? response.status() : 0;
+          const finalUrl = page.url() || url;
+          const resHeaders = response ? response.headers() : {};
+          const body =
+            responseType === 'text' && response ? await response.text() : await page.content();
+
+          return {
+            status,
+            url: finalUrl,
+            headers: resHeaders,
+            body,
+          };
+        };
+
+        try {
+          return abortPromise ? await Promise.race([run(), abortPromise]) : await run();
+        } finally {
+          if (signal && abortHandler) {
+            signal.removeEventListener('abort', abortHandler);
+          }
+        }
+      },
+      {
+        ...executeOptions,
+        timeoutMs,
+        ...(mergedContextOptions ? { contextOptions: mergedContextOptions } : {}),
+      }
+    );
+  }
+
   async execute<T>(task: TaskFunction<T>, options: ExecuteOptions = {}): Promise<T> {
     if (this.isDestroyed || this.isShuttingDown)
       throw new Error('Pool is destroyed or shutting down');
-    if (!this.browser && !this.isInitializing) {
+    if (!this.browser && !this.browserContext) {
       await this.init();
     }
 
     return new Promise<T>((resolve, reject) => {
+      let timeoutId: NodeJS.Timeout | undefined;
       (async () => {
-        const timeoutId = setTimeout(async () => {
+        timeoutId = setTimeout(async () => {
           await this.queue.removeByResolve(resolve);
           reject(
             new Error(
@@ -408,7 +599,10 @@ export class BrowserPool extends EventEmitter {
         this.checkWarmup(true);
 
         this.processQueue();
-      })().catch(reject);
+      })().catch(err => {
+        if (timeoutId) clearTimeout(timeoutId);
+        reject(err);
+      });
     });
   }
 
@@ -441,6 +635,7 @@ export class BrowserPool extends EventEmitter {
               this.delayTimer = null;
               this.processQueue();
             }, delay);
+            this.delayTimer.unref?.();
           }
           break; // wait for delay
         }
@@ -456,37 +651,55 @@ export class BrowserPool extends EventEmitter {
         this.emit('task:start', queueItem);
 
         let taskTimeoutId: NodeJS.Timeout | null = null;
+        const effectiveTimeoutMs = queueItem.options.timeoutMs ?? this.options.taskTimeoutMs;
 
         // Execute concurrently
         (async () => {
           try {
             const executePromise = async () => {
-              let contextOptions: BrowserContextOptions | undefined;
-              if (this.options.getContextOptions && !this.options.userDataDir) {
-                contextOptions = await this.options.getContextOptions();
+              const hasTaskOverrides =
+                !!queueItem.options.proxy ||
+                !!queueItem.options.storageState ||
+                !!queueItem.options.contextOptions;
+
+              // Brand-new worker with no per-task overrides is already freshly initialized; skip redundant reset
+              if (worker.isDirty || hasTaskOverrides) {
+                let contextOptions: BrowserContextOptions | undefined;
+                if (this.options.getContextOptions && !this.options.userDataDir) {
+                  contextOptions = await this.options.getContextOptions();
+                }
+
+                if (queueItem.options.contextOptions && !this.options.userDataDir) {
+                  contextOptions = { ...contextOptions, ...queueItem.options.contextOptions };
+                }
+
+                if (queueItem.options.proxy) {
+                  contextOptions = { ...contextOptions, proxy: queueItem.options.proxy };
+                }
+
+                // 如果指定了独立代理或独立上下文配置，强制走硬隔离 (必须销毁旧 context 重建)
+                const forceStrict =
+                  this.options.strictIsolation ||
+                  !!queueItem.options.proxy ||
+                  !!queueItem.options.contextOptions;
+
+                await worker.reset(
+                  queueItem.options.storageState || this.options.storageState,
+                  contextOptions,
+                  this.options.blockAssets,
+                  this.options.cacheAssets,
+                  forceStrict
+                );
               }
 
-              if (queueItem.options.proxy) {
-                contextOptions = { ...contextOptions, proxy: queueItem.options.proxy };
-              }
-
-              // 如果指定了独立代理，强制走硬隔离 (必须销毁旧 context 重建)
-              const forceStrict = this.options.strictIsolation || !!queueItem.options.proxy;
-
-              await worker.reset(
-                queueItem.options.storageState || this.options.storageState,
-                contextOptions,
-                this.options.blockAssets,
-                this.options.cacheAssets,
-                forceStrict
-              );
+              worker.isDirty = true;
               return queueItem.task(worker);
             };
 
             const timeoutPromise = new Promise<never>((_, reject) => {
               taskTimeoutId = setTimeout(() => {
-                reject(new Error(`Task timeout: Exceeded ${this.options.taskTimeoutMs}ms`));
-              }, this.options.taskTimeoutMs);
+                reject(new Error(`Task timeout: Exceeded ${effectiveTimeoutMs}ms`));
+              }, effectiveTimeoutMs);
             });
 
             const result = await Promise.race([executePromise(), timeoutPromise]);
@@ -499,7 +712,8 @@ export class BrowserPool extends EventEmitter {
 
               const delay = queueItem.options.retryDelayMs || 0;
               this.emit('task:retry', queueItem, error);
-              setTimeout(async () => {
+              const retryTimer = setTimeout(async () => {
+                this.retryTimers.delete(retryTimer);
                 if (this.isDestroyed) {
                   queueItem.reject(new Error('Pool destroyed'));
                   return;
@@ -516,6 +730,8 @@ export class BrowserPool extends EventEmitter {
                 await this.queue.push(queueItem);
                 this.processQueue();
               }, delay);
+              retryTimer.unref?.();
+              this.retryTimers.add(retryTimer);
             } else {
               queueItem.reject(error);
               this.emit('task:fail', queueItem, error);
@@ -556,6 +772,12 @@ export class BrowserPool extends EventEmitter {
     if (this.isDestroyed || this.isShuttingDown) return;
     this.isShuttingDown = true;
 
+    if (this.shutdownHandler) {
+      process.off('SIGINT', this.shutdownHandler);
+      process.off('SIGTERM', this.shutdownHandler);
+      this.shutdownHandler = null;
+    }
+
     if (options?.gracefulTimeoutMs) {
       const startTime = Date.now();
       // 等待所有运行中的 Worker 结束任务
@@ -567,6 +789,14 @@ export class BrowserPool extends EventEmitter {
 
     this.isDestroyed = true;
     if (this.healthCheckTimer) clearInterval(this.healthCheckTimer);
+    if (this.delayTimer) {
+      clearTimeout(this.delayTimer);
+      this.delayTimer = null;
+    }
+    for (const retryTimer of this.retryTimers) {
+      clearTimeout(retryTimer);
+    }
+    this.retryTimers.clear();
 
     const items = await this.queue.getAll();
     items.forEach(item => {

@@ -6,6 +6,8 @@ export class Worker {
   public context: BrowserContext | null = null;
   public page: Page | null = null;
   public healthy = true;
+  /** Whether this worker has already executed at least one task since its last init/reset */
+  public isDirty = false;
   private static memoryCache = new Map<string, { body: Buffer; contentType: string }>();
 
   constructor(browserOrContext: Browser | BrowserContext, isPersistent = false) {
@@ -44,6 +46,7 @@ export class Worker {
         this.page = await this.context.newPage();
         await this.setupBlockAssets(blockAssets, cacheAssets);
         this.setupListeners();
+        this.isDirty = false;
       } catch (e) {
         this.healthy = false;
         throw e;
@@ -56,6 +59,7 @@ export class Worker {
         this.page = await this.persistentContext.newPage();
         await this.setupBlockAssets(blockAssets, cacheAssets);
         this.setupListeners();
+        this.isDirty = false;
       } catch (e) {
         this.healthy = false;
         throw e;
@@ -122,8 +126,7 @@ export class Worker {
               })
               .catch(() => {});
             return;
-          } catch (e) {
-            console.log(e);
+          } catch {
             await route.continue().catch(() => {});
             return;
           }
@@ -158,8 +161,8 @@ export class Worker {
       if (this.context && this.browser) {
         await this.context.close();
       }
-    } catch (e) {
-      console.log(e);
+    } catch {
+      // Ignore context close errors during cleanup
     } finally {
       if (this.browser) this.context = null;
       this.page = null;

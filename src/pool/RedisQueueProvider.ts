@@ -1,5 +1,39 @@
-import { Redis, RedisOptions } from 'ioredis';
 import { IDistributedQueueProvider, DistributedJob } from './Queue';
+
+/**
+ * Self-contained Redis connection options compatible with ioredis `RedisOptions`,
+ * avoiding a hard type dependency on `ioredis` in published `.d.ts` files.
+ */
+export interface RedisConnectionOptions {
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  db?: number;
+  tls?: Record<string, unknown>;
+  keyPrefix?: string;
+  maxRetriesPerRequest?: number | null;
+  connectTimeout?: number;
+  [key: string]: unknown;
+}
+
+interface RedisPipelineLike {
+  lrem(key: string, count: number, value: string): RedisPipelineLike;
+  hdel(key: string, ...fields: string[]): RedisPipelineLike;
+  exec(): Promise<unknown>;
+}
+
+interface RedisClientLike {
+  lpush(key: string, ...values: string[]): Promise<number>;
+  brpoplpush(source: string, destination: string, timeout: number): Promise<string | null>;
+  brpop(key: string, timeout: number): Promise<[string, string] | null>;
+  hset(key: string, field: string, value: number | string): Promise<number>;
+  hget(key: string, field: string): Promise<string | null>;
+  lrange(key: string, start: number, stop: number): Promise<string[]>;
+  eval(script: string, numkeys: number, ...args: (string | number)[]): Promise<unknown>;
+  pipeline(): RedisPipelineLike;
+  quit(): Promise<string>;
+}
 
 export interface RedisReclaimOptions {
   /** 孤儿任务判定超时时间（毫秒），超过此时间未发 ACK 则被判定为孤儿。默认：300000 (5分钟) */
@@ -12,7 +46,7 @@ export interface RedisReclaimOptions {
 
 export interface RedisQueueProviderOptions {
   redisUrl?: string;
-  redisOptions?: RedisOptions;
+  redisOptions?: RedisConnectionOptions;
   queueKey?: string;
   /** MQ polling interval when idle or out of capacity in ms (default: 500) */
   pollIntervalMs?: number;
@@ -23,8 +57,14 @@ export interface RedisQueueProviderOptions {
 }
 
 export class RedisQueueProvider implements IDistributedQueueProvider {
-  private publisher: Redis;
-  private subscriber: Redis;
+  private publisher: RedisClientLike | null = null;
+  private subscriber: RedisClientLike | null = null;
+  private connectPromise: Promise<{
+    publisher: RedisClientLike;
+    subscriber: RedisClientLike;
+  }> | null = null;
+  private redisUrl?: string;
+  private redisOptions: RedisConnectionOptions;
   private queueKey: string;
   private processingQueueKey: string;
   private pollIntervalMs: number;
@@ -35,24 +75,65 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
   private reclaimTimer?: NodeJS.Timeout;
 
   constructor(options: RedisQueueProviderOptions = {}) {
+    this.redisUrl = options.redisUrl;
+    this.redisOptions = options.redisOptions || {};
     this.queueKey = options.queueKey || 'browser_pool:distributed_queue';
     this.processingQueueKey = `${this.queueKey}:processing`;
     this.pollIntervalMs = options.pollIntervalMs || 500;
     this.reliableMode = options.reliableMode || false;
     this.reclaimOptions = options.reclaimOptions || {};
+  }
 
-    if (options.redisUrl) {
-      this.publisher = new Redis(options.redisUrl, options.redisOptions || {});
-      this.subscriber = new Redis(options.redisUrl, options.redisOptions || {});
-    } else {
-      this.publisher = new Redis(options.redisOptions || {});
-      this.subscriber = new Redis(options.redisOptions || {});
+  private async ensureClients(): Promise<{
+    publisher: RedisClientLike;
+    subscriber: RedisClientLike;
+  }> {
+    if (this.isClosed) throw new Error('RedisQueueProvider is closed');
+    if (this.publisher && this.subscriber) {
+      return { publisher: this.publisher, subscriber: this.subscriber };
     }
+    if (this.connectPromise) return this.connectPromise;
+
+    this.connectPromise = (async () => {
+      type RedisConstructor = new (...args: unknown[]) => RedisClientLike;
+      let RedisCtor: RedisConstructor;
+      try {
+        const mod = (await import('ioredis')) as unknown as {
+          Redis?: RedisConstructor;
+          default?: RedisConstructor;
+        };
+        const resolved = mod.Redis || mod.default;
+        if (!resolved) {
+          throw new Error('ioredis module does not export a Redis constructor');
+        }
+        RedisCtor = resolved;
+      } catch (err) {
+        this.connectPromise = null;
+        throw new Error(
+          `ioredis is required for RedisQueueProvider. Install it with: npm install ioredis (${
+            err instanceof Error ? err.message : String(err)
+          })`,
+          { cause: err }
+        );
+      }
+
+      if (this.redisUrl) {
+        this.publisher = new RedisCtor(this.redisUrl, this.redisOptions);
+        this.subscriber = new RedisCtor(this.redisUrl, this.redisOptions);
+      } else {
+        this.publisher = new RedisCtor(this.redisOptions);
+        this.subscriber = new RedisCtor(this.redisOptions);
+      }
+      return { publisher: this.publisher, subscriber: this.subscriber };
+    })();
+
+    return this.connectPromise;
   }
 
   async pushJob<P>(job: DistributedJob<P>): Promise<void> {
     if (this.isClosed) throw new Error('RedisQueueProvider is closed');
-    await this.publisher.lpush(this.queueKey, JSON.stringify(job));
+    const { publisher } = await this.ensureClients();
+    await publisher.lpush(this.queueKey, JSON.stringify(job));
   }
 
   async consume(
@@ -60,10 +141,11 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
     canConsume?: () => boolean | Promise<boolean>
   ): Promise<void> {
     if (this.isConsuming) return;
+    const { publisher, subscriber } = await this.ensureClients();
     this.isConsuming = true;
 
     if (this.reliableMode && !this.reclaimTimer) {
-      this.startReclaimCron();
+      this.startReclaimCron(publisher);
     }
 
     const loop = async () => {
@@ -78,14 +160,10 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
           }
 
           if (this.reliableMode) {
-            const data = await this.subscriber.brpoplpush(
-              this.queueKey,
-              this.processingQueueKey,
-              1
-            );
+            const data = await subscriber.brpoplpush(this.queueKey, this.processingQueueKey, 1);
             if (data) {
               const timesKey = `${this.queueKey}:processing_times`;
-              this.publisher.hset(timesKey, data, Date.now()).catch(console.error);
+              publisher.hset(timesKey, data, Date.now()).catch(console.error);
 
               let job: DistributedJob<any>;
               try {
@@ -96,7 +174,7 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
                   parseError,
                   data
                 );
-                this.publisher
+                publisher
                   .pipeline()
                   .lrem(this.processingQueueKey, 1, data)
                   .hdel(timesKey, data)
@@ -107,7 +185,7 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
 
               // Wait for execution to finish, then ACK by removing from processing queue
               Promise.resolve(handler(job)).finally(() => {
-                this.publisher
+                publisher
                   .pipeline()
                   .lrem(this.processingQueueKey, 1, data)
                   .hdel(timesKey, data)
@@ -116,7 +194,7 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
               });
             }
           } else {
-            const result = await this.subscriber.brpop(this.queueKey, 1);
+            const result = await subscriber.brpop(this.queueKey, 1);
             if (result) {
               const [, data] = result;
               let job: DistributedJob<any>;
@@ -150,12 +228,15 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
     this.isConsuming = false;
     if (this.reclaimTimer) clearInterval(this.reclaimTimer);
     await Promise.all([
-      this.publisher.quit().catch(() => {}),
-      this.subscriber.quit().catch(() => {}),
+      this.publisher?.quit().catch(() => {}),
+      this.subscriber?.quit().catch(() => {}),
     ]);
+    this.publisher = null;
+    this.subscriber = null;
+    this.connectPromise = null;
   }
 
-  private startReclaimCron() {
+  private startReclaimCron(publisher: RedisClientLike) {
     const timeoutMs = this.reclaimOptions.timeoutMs || 300000;
     const intervalMs = this.reclaimOptions.checkIntervalMs || 60000;
     const strategy = this.reclaimOptions.strategy || 'requeue';
@@ -176,15 +257,15 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
     this.reclaimTimer = setInterval(async () => {
       if (this.isClosed) return;
       try {
-        const items = await this.publisher.lrange(this.processingQueueKey, 0, -1);
+        const items = await publisher.lrange(this.processingQueueKey, 0, -1);
         if (items.length === 0) return;
 
         const now = Date.now();
         for (const item of items) {
-          const timestampStr = await this.publisher.hget(timesKey, item);
+          const timestampStr = await publisher.hget(timesKey, item);
           const timestamp = timestampStr ? parseInt(timestampStr, 10) : 0;
           if (now - timestamp > timeoutMs) {
-            await this.publisher
+            await publisher
               .eval(luaScript, 3, this.queueKey, this.processingQueueKey, timesKey, item, strategy)
               .catch(console.error);
           }
@@ -193,5 +274,6 @@ export class RedisQueueProvider implements IDistributedQueueProvider {
         console.error('[RedisQueueProvider] Reclaim check error:', e);
       }
     }, intervalMs);
+    this.reclaimTimer.unref?.();
   }
 }

@@ -238,9 +238,8 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
                     resolve(ipInfo);
                     return;
                   }
-                } catch (e) {
+                } catch {
                   // Not valid JSON, will fallback below
-                  console.log(e);
                 }
 
                 // Fallback for custom checkUrl that returns non-JSON or other JSON formats
@@ -272,8 +271,7 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
         });
 
         req.end();
-      } catch (err) {
-        console.log(err);
+      } catch {
         resolve(null);
       }
     });
@@ -306,6 +304,7 @@ export class MemoryProxyRotator extends EventEmitter implements IProxyProvider {
     this.healthCheckTimer = setInterval(async () => {
       await this.checkAll();
     }, intervalMs);
+    this.healthCheckTimer.unref?.();
   }
 
   stopHealthCheck(): void {

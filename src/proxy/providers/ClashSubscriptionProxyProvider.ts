@@ -44,6 +44,7 @@ export class ClashSubscriptionProxyProvider extends EventEmitter implements IPro
         this.refreshTimer = setInterval(() => {
           this.fetchAndParse().catch(console.error);
         }, this.options.refreshIntervalMs);
+        this.refreshTimer.unref?.();
       }
     })();
 
@@ -69,9 +70,8 @@ export class ClashSubscriptionProxyProvider extends EventEmitter implements IPro
           if (decoded.includes('proxies:')) {
             content = decoded;
           }
-        } catch (e) {
+        } catch {
           // 解码失败则忽略，继续往下尝试原生解析
-          console.log(e);
         }
       }
 
@@ -93,10 +93,6 @@ export class ClashSubscriptionProxyProvider extends EventEmitter implements IPro
           });
         }
       }
-
-      console.log(
-        `[ClashSubscription] 成功拉取并解析订阅。共有 ${proxies.length} 个节点，成功提取到 ${extractedNodes.length} 个原生 http/socks5 节点。`
-      );
 
       // 提取完成后更新内存轮询器
       const oldRotator = this.rotator;
