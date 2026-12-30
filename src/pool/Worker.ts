@@ -1,4 +1,4 @@
-import { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 
 export class Worker {
   public browser?: Browser;

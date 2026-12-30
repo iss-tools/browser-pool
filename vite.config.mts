@@ -25,7 +25,8 @@ export default defineConfig({
     },
     rollupOptions: {
       external: [
-        'playwright', 
+        'playwright',
+        'playwright-core',
         'camoufox-js',
         'ioredis',
         'playwright-extra',

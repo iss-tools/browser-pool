@@ -1,5 +1,6 @@
 export { BrowserPool } from './pool/BrowserPool';
 export type {
+  BrowserEngineType,
   BrowserPoolOptions,
   ExecuteOptions,
   FetchPageOptions,

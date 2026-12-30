@@ -183,4 +183,199 @@ describe('BrowserPool.fetchPage & lifecycle improvements', () => {
     const provider = new RedisQueueProvider({ redisUrl: 'redis://127.0.0.1:6399' });
     await expect(provider.close()).resolves.toBeUndefined();
   });
+
+  it('launches system Chrome via channel when browserType is chrome', async () => {
+    const pw = await import('playwright');
+    const pool = new BrowserPool({ maxWorkers: 1, browserType: 'chrome' });
+    try {
+      await pool.execute(async () => 'ok');
+      expect(pw.chromium.launch).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'chrome' })
+      );
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('falls back from chrome to msedge to bundled chromium in auto mode', async () => {
+    const pw = await import('playwright');
+    (pw.chromium.launch as jest.Mock)
+      .mockRejectedValueOnce(new Error("Chromium distribution 'chrome' is not found"))
+      .mockRejectedValueOnce(new Error("Chromium distribution 'msedge' is not found"))
+      .mockResolvedValueOnce(mockBrowser);
+
+    const pool = new BrowserPool({ maxWorkers: 1, browserType: 'auto' });
+    try {
+      const res = await pool.execute(async () => 'ok');
+      expect(res).toBe('ok');
+      expect(pw.chromium.launch).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ channel: 'chrome' })
+      );
+      expect(pw.chromium.launch).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ channel: 'msedge' })
+      );
+      expect(pw.chromium.launch).toHaveBeenNthCalledWith(3, {});
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('falls back to system Chrome when bundled chromium executable is missing', async () => {
+    const pw = await import('playwright');
+    (pw.chromium.launch as jest.Mock)
+      .mockRejectedValueOnce(
+        new Error(
+          "browserType.launch: Executable doesn't exist at /cache/chromium_headless_shell-1260"
+        )
+      )
+      .mockResolvedValueOnce(mockBrowser);
+
+    const pool = new BrowserPool({ maxWorkers: 1, browserType: 'chromium' });
+    try {
+      const res = await pool.execute(async () => 'ok');
+      expect(res).toBe('ok');
+      expect(pw.chromium.launch).toHaveBeenNthCalledWith(1, {});
+      expect(pw.chromium.launch).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ channel: 'chrome' })
+      );
+      expect(pool.getResolvedEngine()).toBe('chrome');
+      expect((await pool.stats()).resolvedEngine).toBe('chrome');
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('aggregates tried engine labels when all fallback candidates fail to launch', async () => {
+    const pw = await import('playwright');
+    (pw.chromium.launch as jest.Mock)
+      .mockRejectedValueOnce(new Error("Chromium distribution 'chrome' is not found"))
+      .mockRejectedValueOnce(new Error("Chromium distribution 'msedge' is not found"))
+      .mockRejectedValueOnce(new Error("Executable doesn't exist at /cache/chromium"));
+
+    const pool = new BrowserPool({ maxWorkers: 1, browserType: 'auto' });
+    try {
+      await expect(pool.execute(async () => 'ok')).rejects.toThrow(
+        /Failed to launch browser \(tried: chrome -> msedge -> chromium\): Executable doesn't exist/
+      );
+      expect(pool.getResolvedEngine()).toBeNull();
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('closes idle browser process after browserIdleTimeoutMs and re-initializes on next execute', async () => {
+    const pw = await import('playwright');
+    const pool = new BrowserPool({
+      maxWorkers: 1,
+      minWorkers: 0,
+      idleTimeoutMs: 25,
+      browserIdleTimeoutMs: 35,
+    });
+    const idleClosed = jest.fn();
+    pool.on('browser:idle-closed', idleClosed);
+
+    try {
+      await pool.execute(async () => 'first');
+      expect(pw.chromium.launch).toHaveBeenCalledTimes(1);
+      expect(pool.getResolvedEngine()).toBe('chromium');
+
+      await new Promise(r => setTimeout(r, 110));
+      expect(idleClosed).toHaveBeenCalledTimes(1);
+      expect(mockBrowser.close).toHaveBeenCalledTimes(1);
+      expect(pool.getResolvedEngine()).toBeNull();
+
+      const second = await pool.execute(async () => 'second');
+      expect(second).toBe('second');
+      expect(pw.chromium.launch).toHaveBeenCalledTimes(2);
+      expect(pool.getResolvedEngine()).toBe('chromium');
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('closes idle browser after standalone init() when minWorkers is 0', async () => {
+    const pw = await import('playwright');
+    const pool = new BrowserPool({
+      maxWorkers: 1,
+      minWorkers: 0,
+      browserIdleTimeoutMs: 30,
+    });
+    const idleClosed = jest.fn();
+    pool.on('browser:idle-closed', idleClosed);
+
+    try {
+      await pool.init();
+      expect(pw.chromium.launch).toHaveBeenCalledTimes(1);
+      await new Promise(r => setTimeout(r, 80));
+      expect(idleClosed).toHaveBeenCalledTimes(1);
+      expect(mockBrowser.close).toHaveBeenCalledTimes(1);
+    } finally {
+      await pool.destroy();
+    }
+  });
+
+  it('does not close browser if execute() arrives while idle close is awaiting queue.length()', async () => {
+    const items: any[] = [];
+    let releaseLengthCheck: (() => void) | null = null;
+    let interceptNextLength = false;
+
+    const slowQueue = {
+      async push(item: any) {
+        items.push(item);
+      },
+      async shift() {
+        return items.shift();
+      },
+      async length() {
+        if (interceptNextLength) {
+          interceptNextLength = false;
+          await new Promise<void>(resolve => {
+            releaseLengthCheck = resolve;
+          });
+          return 0; // stale snapshot before execute() pushed
+        }
+        return items.length;
+      },
+      async clear() {
+        items.length = 0;
+      },
+      async getAll() {
+        return [...items];
+      },
+      async removeByResolve(resolve: any) {
+        const idx = items.findIndex(i => i.resolve === resolve);
+        if (idx !== -1) items.splice(idx, 1);
+      },
+    };
+
+    const pool = new BrowserPool({
+      maxWorkers: 1,
+      minWorkers: 0,
+      browserIdleTimeoutMs: 25,
+      queueProvider: slowQueue,
+    });
+    const idleClosed = jest.fn();
+    pool.on('browser:idle-closed', idleClosed);
+
+    try {
+      await pool.init();
+      interceptNextLength = true;
+      // Wait for browserIdleTimer to fire and pause inside queue.length()
+      await new Promise(r => setTimeout(r, 50));
+      expect(releaseLengthCheck).not.toBeNull();
+
+      // New task arrives while idle-close is mid-await
+      const taskPromise = pool.execute(async () => 'survived');
+      releaseLengthCheck!();
+
+      await expect(taskPromise).resolves.toBe('survived');
+      expect(idleClosed).not.toHaveBeenCalled();
+      expect(mockBrowser.close).not.toHaveBeenCalled();
+    } finally {
+      await pool.destroy();
+    }
+  });
 });

@@ -1,4 +1,4 @@
-import { Browser, BrowserContext, LaunchOptions, BrowserContextOptions } from 'playwright';
+import type { Browser, BrowserContext, LaunchOptions, BrowserContextOptions } from 'playwright';
 import { EventEmitter } from 'node:events';
 import { Worker } from './Worker';
 import {
@@ -15,13 +15,124 @@ import {
   RedisConnectionOptions,
 } from './RedisQueueProvider';
 
+export type BrowserEngineType =
+  'auto' | 'chrome' | 'msedge' | 'chromium' | 'firefox' | 'webkit' | 'camoufox';
+
+interface LaunchCandidate {
+  label: string;
+  options: LaunchOptions;
+}
+
+const MISSING_BROWSER_RE =
+  /Executable doesn't exist|Failed to launch|playwright install|ENOENT|cannot find|not installed|Chromium distribution/i;
+
+function isMissingBrowserError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return MISSING_BROWSER_RE.test(msg);
+}
+
+async function loadPlaywright(): Promise<any> {
+  try {
+    return await import('playwright');
+  } catch (pwErr) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
+      // @ts-ignore
+      return await import('playwright-core');
+    } catch {
+      throw new Error(
+        `playwright or playwright-core is required. Install one with: npm install playwright (${
+          pwErr instanceof Error ? pwErr.message : String(pwErr)
+        })`,
+        { cause: pwErr }
+      );
+    }
+  }
+}
+
+function buildLaunchCandidates(
+  type: Exclude<BrowserEngineType, 'camoufox'>,
+  baseOptions: LaunchOptions,
+  fallbackToSystemBrowser: boolean
+): LaunchCandidate[] {
+  if (baseOptions.executablePath) {
+    return [{ label: 'executablePath', options: baseOptions }];
+  }
+  if (baseOptions.channel) {
+    return [{ label: String(baseOptions.channel), options: baseOptions }];
+  }
+  if (type === 'chrome') {
+    return [{ label: 'chrome', options: { ...baseOptions, channel: 'chrome' } }];
+  }
+  if (type === 'msedge') {
+    return [{ label: 'msedge', options: { ...baseOptions, channel: 'msedge' } }];
+  }
+  if (type === 'auto') {
+    return [
+      { label: 'chrome', options: { ...baseOptions, channel: 'chrome' } },
+      { label: 'msedge', options: { ...baseOptions, channel: 'msedge' } },
+      { label: 'chromium', options: baseOptions },
+    ];
+  }
+  if (type === 'chromium' && fallbackToSystemBrowser) {
+    return [
+      { label: 'chromium', options: baseOptions },
+      { label: 'chrome', options: { ...baseOptions, channel: 'chrome' } },
+      { label: 'msedge', options: { ...baseOptions, channel: 'msedge' } },
+    ];
+  }
+  return [{ label: type, options: baseOptions }];
+}
+
+async function launchPlaywrightWithFallback(
+  engine: any,
+  userDataDir: string | undefined,
+  candidates: LaunchCandidate[]
+): Promise<{ instance: any; label: string }> {
+  const tried: string[] = [];
+  let lastErr: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i]!;
+    tried.push(candidate.label);
+    try {
+      const instance = userDataDir
+        ? await engine.launchPersistentContext(userDataDir, candidate.options)
+        : await engine.launch(candidate.options);
+      return { instance, label: candidate.label };
+    } catch (err) {
+      lastErr = err;
+      if (i < candidates.length - 1 && isMissingBrowserError(err)) {
+        continue;
+      }
+      if (tried.length > 1) {
+        const lastMsg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Failed to launch browser (tried: ${tried.join(' -> ')}): ${lastMsg}`, {
+          cause: err,
+        });
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 export interface BrowserPoolOptions {
   /** Number of concurrent workers (pages) */
   maxWorkers?: number;
   /** Minimum number of workers to keep idle (default: 0) */
   minWorkers?: number;
-  /** Browser engine type: 'chromium', 'firefox', 'webkit', or 'camoufox' (default: 'chromium') */
-  browserType?: 'chromium' | 'firefox' | 'webkit' | 'camoufox';
+  /**
+   * Browser engine type (default: 'chromium').
+   * - 'auto': prefer system Chrome -> Edge -> Playwright bundled Chromium
+   * - 'chrome' / 'msedge': launch system Chrome / Edge via Playwright channel
+   * - 'chromium' / 'firefox' / 'webkit' / 'camoufox': explicit engine
+   */
+  browserType?: BrowserEngineType;
+  /**
+   * When browserType is 'chromium' and no explicit channel/executablePath is set,
+   * automatically fall back to system Chrome/Edge if Playwright's bundled Chromium is missing (default: true).
+   */
+  fallbackToSystemBrowser?: boolean;
   /** Playwright launch options */
   launchOptions?: LaunchOptions;
   /** Task execution timeout in ms (default: 30000) */
@@ -30,6 +141,12 @@ export interface BrowserPoolOptions {
   acquireTimeoutMs?: number;
   /** Idle timeout to destroy workers when above minWorkers (default: 60000) */
   idleTimeoutMs?: number;
+  /**
+   * Idle timeout in ms to close the underlying browser process when minWorkers === 0,
+   * all workers are reclaimed, and the queue is empty (default: 0, disabled).
+   * The browser re-initializes automatically on the next execute() call.
+   */
+  browserIdleTimeoutMs?: number;
   /** Optional: Persistent user data directory (disables strict isolation between workers) */
   userDataDir?: string;
   /** Optional: State to inject (cookies/localStorage) for isolated contexts */
@@ -122,11 +239,14 @@ export interface FetchPageResult {
 export class BrowserPool extends EventEmitter {
   private browser: Browser | null = null;
   private browserContext: BrowserContext | null = null;
+  private resolvedEngine: string | null = null;
   private options: Required<BrowserPoolOptions>;
   private workers: Worker[] = [];
   private idleWorkers: Worker[] = [];
   private spawningWorkers = 0;
   private workerIdleTimers = new Map<Worker, NodeJS.Timeout>();
+  private browserIdleTimer: NodeJS.Timeout | null = null;
+  private activityEpoch = 0;
   private retryTimers = new Set<NodeJS.Timeout>();
 
   private queue: IQueueProvider<any>;
@@ -149,10 +269,12 @@ export class BrowserPool extends EventEmitter {
       maxWorkers: options.maxWorkers || 2,
       minWorkers: options.minWorkers || 0,
       browserType: options.browserType || 'chromium',
+      fallbackToSystemBrowser: options.fallbackToSystemBrowser ?? true,
       launchOptions: options.launchOptions || {},
       taskTimeoutMs: options.taskTimeoutMs || 30000,
       acquireTimeoutMs: options.acquireTimeoutMs || 60000,
       idleTimeoutMs: options.idleTimeoutMs || 60000,
+      browserIdleTimeoutMs: options.browserIdleTimeoutMs || 0,
       userDataDir: options.userDataDir as any,
       storageState: options.storageState as any,
       getContextOptions: options.getContextOptions as any,
@@ -235,11 +357,87 @@ export class BrowserPool extends EventEmitter {
     this.healthCheckTimer.unref?.();
   }
 
+  private cancelBrowserIdleTimer() {
+    if (this.browserIdleTimer) {
+      clearTimeout(this.browserIdleTimer);
+      this.browserIdleTimer = null;
+    }
+  }
+
+  private async closeBrowserInstance() {
+    const browser = this.browser;
+    const context = this.browserContext;
+    this.browser = null;
+    this.browserContext = null;
+    this.initPromise = null;
+    this.resolvedEngine = null;
+    if (browser) {
+      await browser.close().catch(() => {});
+    }
+    if (context) {
+      await context.close().catch(() => {});
+    }
+  }
+
+  private scheduleBrowserIdleClose() {
+    if (
+      this.isDestroyed ||
+      this.isShuttingDown ||
+      this.options.browserIdleTimeoutMs <= 0 ||
+      this.options.minWorkers > 0 ||
+      this.workers.length > 0 ||
+      this.spawningWorkers > 0 ||
+      (!this.browser && !this.browserContext)
+    ) {
+      return;
+    }
+    this.cancelBrowserIdleTimer();
+    const scheduledEpoch = this.activityEpoch;
+    this.browserIdleTimer = setTimeout(async () => {
+      this.browserIdleTimer = null;
+      if (
+        this.isDestroyed ||
+        this.isShuttingDown ||
+        this.isInitializing ||
+        this.workers.length > 0 ||
+        this.spawningWorkers > 0 ||
+        this.activityEpoch !== scheduledEpoch
+      ) {
+        return;
+      }
+      const qLen = await this.queue.length();
+      if (
+        qLen > 0 ||
+        this.isDestroyed ||
+        this.isShuttingDown ||
+        this.isInitializing ||
+        this.workers.length > 0 ||
+        this.spawningWorkers > 0 ||
+        this.activityEpoch !== scheduledEpoch
+      ) {
+        return;
+      }
+      await this.closeBrowserInstance();
+      this.emit('browser:idle-closed');
+    }, this.options.browserIdleTimeoutMs);
+    this.browserIdleTimer.unref?.();
+  }
+
+  /**
+   * Returns the concrete browser engine/channel that was actually launched (e.g. 'chrome', 'msedge', 'chromium', 'camoufox'),
+   * or null if no browser is currently initialized.
+   */
+  getResolvedEngine(): string | null {
+    return this.resolvedEngine;
+  }
+
   /**
    * Initialize the browser and worker pool.
    */
   async init() {
     if (this.isDestroyed) throw new Error('Pool is destroyed');
+    this.activityEpoch += 1;
+    this.cancelBrowserIdleTimer();
     if (this.initPromise) return this.initPromise;
 
     this.isInitializing = true;
@@ -247,6 +445,9 @@ export class BrowserPool extends EventEmitter {
       try {
         const type = this.options.browserType;
         let engine: any;
+
+        const isChromiumFamily =
+          type === 'auto' || type === 'chrome' || type === 'msedge' || type === 'chromium';
 
         if (type === 'camoufox') {
           try {
@@ -262,8 +463,8 @@ export class BrowserPool extends EventEmitter {
             );
           }
         } else {
-          const pw = await import('playwright');
-          if (this.options.stealth && type === 'chromium') {
+          const pw = await loadPlaywright();
+          if (this.options.stealth && isChromiumFamily) {
             try {
               const { chromium } = await import('playwright-extra');
               const stealth = await import('puppeteer-extra-plugin-stealth');
@@ -278,34 +479,46 @@ export class BrowserPool extends EventEmitter {
               );
             }
           } else {
-            engine = pw[type] || pw.chromium;
+            engine = isChromiumFamily ? pw.chromium : pw[type] || pw.chromium;
           }
         }
 
-        if (this.options.userDataDir) {
-          if (type === 'camoufox') {
+        if (type === 'camoufox') {
+          if (this.options.userDataDir) {
             this.browserContext = await engine.Camoufox({
               ...this.options.launchOptions,
               profile: this.options.userDataDir,
             });
           } else {
-            this.browserContext = await engine.launchPersistentContext(
-              this.options.userDataDir,
-              this.options.launchOptions
-            );
-          }
-        } else {
-          if (type === 'camoufox') {
             this.browser = await engine.Camoufox(this.options.launchOptions);
-          } else {
-            this.browser = await engine.launch(this.options.launchOptions);
           }
+          this.resolvedEngine = 'camoufox';
+        } else {
+          const candidates = buildLaunchCandidates(
+            type,
+            this.options.launchOptions,
+            this.options.fallbackToSystemBrowser
+          );
+          const launched = await launchPlaywrightWithFallback(
+            engine,
+            this.options.userDataDir,
+            candidates
+          );
+          if (this.options.userDataDir) {
+            this.browserContext = launched.instance;
+          } else {
+            this.browser = launched.instance;
+          }
+          this.resolvedEngine = launched.label;
         }
 
         for (let i = 0; i < this.options.minWorkers; i++) {
           await this.createWorker();
         }
         this.isInitializing = false;
+        if (this.workers.length === 0) {
+          this.scheduleBrowserIdleClose();
+        }
 
         if (this.options.distributedQueueProvider) {
           this.options.distributedQueueProvider.consume(
@@ -329,6 +542,7 @@ export class BrowserPool extends EventEmitter {
       } catch (err) {
         this.isInitializing = false;
         this.initPromise = null;
+        this.resolvedEngine = null;
         throw err;
       }
     })();
@@ -340,6 +554,8 @@ export class BrowserPool extends EventEmitter {
     if (this.isDestroyed || (!this.browser && !this.browserContext)) return;
     if (this.workers.length + this.spawningWorkers >= this.options.maxWorkers) return;
 
+    this.activityEpoch += 1;
+    this.cancelBrowserIdleTimer();
     this.spawningWorkers += 1;
     try {
       const worker = this.browserContext
@@ -383,6 +599,9 @@ export class BrowserPool extends EventEmitter {
           this.workers = this.workers.filter(w => w !== worker);
           await worker.destroy().catch(() => {});
           this.emit('worker:destroyed', worker);
+          if (this.workers.length === 0) {
+            this.scheduleBrowserIdleClose();
+          }
         }
         this.workerIdleTimers.delete(worker);
       }, this.options.idleTimeoutMs);
@@ -568,6 +787,8 @@ export class BrowserPool extends EventEmitter {
   async execute<T>(task: TaskFunction<T>, options: ExecuteOptions = {}): Promise<T> {
     if (this.isDestroyed || this.isShuttingDown)
       throw new Error('Pool is destroyed or shutting down');
+    this.activityEpoch += 1;
+    this.cancelBrowserIdleTimer();
     if (!this.browser && !this.browserContext) {
       await this.init();
     }
@@ -765,12 +986,15 @@ export class BrowserPool extends EventEmitter {
       idleWorkers: this.idleWorkers.length,
       busyWorkers: this.workers.length - this.idleWorkers.length,
       localQueueLength: await this.queue.length(),
+      resolvedEngine: this.resolvedEngine,
     };
   }
 
   async destroy(options?: { gracefulTimeoutMs?: number }) {
     if (this.isDestroyed || this.isShuttingDown) return;
     this.isShuttingDown = true;
+
+    this.cancelBrowserIdleTimer();
 
     if (this.shutdownHandler) {
       process.off('SIGINT', this.shutdownHandler);
@@ -818,14 +1042,6 @@ export class BrowserPool extends EventEmitter {
     await Promise.all(this.workers.map(w => w.destroy()));
     this.workers = [];
 
-    if (this.browser) {
-      await this.browser.close().catch(() => {});
-      this.browser = null;
-    }
-    if (this.browserContext) {
-      await this.browserContext.close().catch(() => {});
-      this.browserContext = null;
-    }
-    this.initPromise = null;
+    await this.closeBrowserInstance();
   }
 }
