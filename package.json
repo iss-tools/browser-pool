@@ -1,7 +1,7 @@
 {
   "name": "@iss-ai/browser-pool",
   "description": "High-performance Playwright & anti-fingerprint browser pool with Camoufox/Stealth support, proxy rotation, and optional Redis distributed queue",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "author": "",
   "keywords": [
     "playwright",
